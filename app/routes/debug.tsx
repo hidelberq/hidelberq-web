@@ -5,7 +5,8 @@ import { newsCache, heroImages, scrapedArticles, tweets, scrapeSites, activityLo
 import { and, desc, eq, sql } from "drizzle-orm";
 import { GoogleGenAI } from "@google/genai";
 import { generateHeroImage, regenerateHeroImageWithPrompt } from "../../workers/hero-image";
-import { generateHiphopTrack, generateHiphopTrackWithPrompt, fetchDiary } from "../../workers/hiphop-cron";
+import { generateHiphopTrack, generateHiphopTrackWithPrompt } from "../../workers/hiphop-cron";
+import { fetchDiaryFromWorkflowz, isWorkflowzConfigured } from "../../workers/workflowz";
 import { forceGenerateAitterTweets } from "../../workers/aitter-cron";
 import { scrapeAllSites, scrapeUrl } from "../../workers/scraper/run";
 import { parsers } from "../../workers/scraper/parsers";
@@ -401,12 +402,12 @@ export async function action({ request, context }: Route.ActionArgs) {
 		if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
 			return { error: "日付のフォーマットが不正です (YYYY-MM-DD)" };
 		}
-		const workflowyApiKey = context.cloudflare.env.WORKFLOWY_API_KEY;
-		if (!workflowyApiKey) {
-			return { error: "WORKFLOWY_API_KEY が設定されていません" };
+		if (!isWorkflowzConfigured(context.cloudflare.env)) {
+			return { error: "WORKFLOWZ_ACCESS_CLIENT_ID / WORKFLOWZ_ACCESS_CLIENT_SECRET / WORKFLOWZ_DIARY_NODE_ID が設定されていません" };
 		}
 		try {
-			const diary = await fetchDiary(workflowyApiKey, date);
+			// デバッグでは失敗の理由を見たいので、例外を握りつぶさない版を使う
+			const diary = await fetchDiaryFromWorkflowz(context.cloudflare.env, date);
 			if (diary) {
 				return {
 					ok: true,
