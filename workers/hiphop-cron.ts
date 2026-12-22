@@ -1,8 +1,16 @@
-import { GoogleGenAI } from "@google/genai";
+import { type GenerateContentResponse, GoogleGenAI } from "@google/genai";
 import { drizzle } from "drizzle-orm/d1";
 import { hiphopTracks } from "../app/db/schema";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { fetchDiary } from "./workflowz";
+import {
+	type BeatDirective,
+	type BeatSelection,
+	composeStyle,
+	findPresetByStyle,
+	selectBeat,
+	splitBeatDirectives,
+} from "../app/hiphop/beat-styles";
 
 /**
  * 日本時間で「昨日」の日付を YYYY-MM-DD で返す
@@ -276,75 +284,112 @@ async function downloadAudio(url: string): Promise<ArrayBuffer> {
 
 // --- Gemini プロンプト生成 ---
 
+function readGeminiText(response: GenerateContentResponse): string {
+	try {
+		return response.text ?? "";
+	} catch {
+		const parts = response.candidates?.[0]?.content?.parts;
+		if (!parts) return "";
+		return parts
+			.filter((p: { text?: string }) => typeof p.text === "string")
+			.map((p: { text?: string }) => p.text)
+			.join("");
+	}
+}
+
 /**
- * 日記/天気内容からHiphopトラックのスタイルとタイトルを生成
+ * 日記/天気内容と、決めた曲調から Hiphop トラックのスタイルとタイトルを生成する。
+ * ジャンル・BPM・楽器はコードで決め (ランダム or 日記の指定)、Gemini には気分の言葉とタイトルだけを考えさせる。
  */
 async function buildTrackPrompt(
 	ai: GoogleGenAI,
 	content: string,
 	dateStr: string,
 	source: "diary" | "weather",
+	selection: BeatSelection,
+	directive: BeatDirective | null,
 ): Promise<{ style: string; title: string; prompt: string }> {
 	const context =
 		source === "diary"
 			? `以下は ${dateStr} の日記です:\n${content}`
 			: `以下は ${dateStr} の天気情報です:\n${content}`;
+	const hintLine = directive?.hint
+		? `\n- 作者からの指定: 「${directive.hint}」。これを英語の Suno 向けスタイルタグに直して hint に入れる（曲調の指定と矛盾しない範囲で）`
+		: "\n- 作者からの指定は無いので hint は空文字";
 
 	const generationPrompt = `${context}
 
 上記の内容を元に、Hiphopインストゥルメンタルトラックの情報を生成してください。
 
+曲調はすでに決まっています:
+- ジャンル: ${selection.preset.genre}
+- BPM: ${selection.bpm}
+- 楽器: ${selection.instruments.join(", ")}
+
 要件:
-- 日記/天気の内容の気分やテーマを反映したHiphopビートのスタイルを考える
-- スタイルは英語で、Suno AI の音楽生成に適した形式にする
-- タイトルは日本語で、日記の内容を反映した短いもの（10文字以内）
+- mood: 日記/天気の気分やテーマを表す英語の言葉を 2〜4 個、カンマ区切り（ジャンル名・BPM・アーティスト名は入れない）${hintLine}
+- title: 日本語で、日記の内容を反映した短いもの（10文字以内）
 - JSON形式のみを出力（説明不要）
 
 出力例:
-{"style": "lo-fi hip-hop, chill trap, jazzy beats, 85bpm", "title": "雨の帰り道"}`;
+{"mood": "nostalgic, rainy night, hopeful", "hint": "", "title": "雨の帰り道"}`;
 
 	const response = await ai.models.generateContent({
 		model: "gemini-2.5-flash",
 		contents: generationPrompt,
 	});
+	const text = readGeminiText(response);
 
-	let text = "";
+	let mood = "";
+	let hint = "";
+	let title = "";
 	try {
-		text = response.text ?? "";
-	} catch {
-		const parts = response.candidates?.[0]?.content?.parts;
-		if (parts) {
-			text = parts
-				.filter((p: { text?: string }) => typeof p.text === "string")
-				.map((p: { text?: string }) => p.text)
-				.join("");
-		}
-	}
-
-	try {
-		// JSON部分を抽出
 		const jsonMatch = text.match(/\{[\s\S]*\}/);
 		if (jsonMatch) {
-			const parsed = JSON.parse(jsonMatch[0]) as {
-				style: string;
-				title: string;
-			};
-			return {
-				style: parsed.style,
-				title: parsed.title,
-				prompt: text.trim(),
-			};
+			const parsed = JSON.parse(jsonMatch[0]) as { mood?: unknown; hint?: unknown; title?: unknown };
+			mood = typeof parsed.mood === "string" ? parsed.mood : "";
+			hint = typeof parsed.hint === "string" ? parsed.hint : "";
+			title = typeof parsed.title === "string" ? parsed.title.trim() : "";
 		}
 	} catch (e) {
 		console.error("Failed to parse Gemini response as JSON:", e);
 	}
 
-	// フォールバック
+	// ジャンル・BPM を先頭に置き、作者の指定 → 楽器 → 気分の順に詰める (200 文字を超えたら後ろから落ちる)
+	const style = composeStyle([
+		selection.preset.genre,
+		`${selection.bpm}bpm`,
+		"instrumental",
+		hint,
+		selection.instruments.join(", "),
+		mood,
+	]);
+
 	return {
-		style: "hip-hop, boom bap, jazzy, chill vibes, 90bpm",
-		title: `${dateStr} のビート`,
-		prompt: text.trim() || "default hip-hop beat",
+		style,
+		title: directive?.title || title || `${dateStr} のビート`,
+		prompt: JSON.stringify({
+			preset: selection.preset.id,
+			presetFrom: selection.presetFromDirective ? "diary" : "random",
+			bpm: selection.bpm,
+			directive: directive?.raw ?? null,
+			gemini: text.trim(),
+		}),
 	};
+}
+
+/** 直近のトラック (今日以外) の曲調。ランダムで同じ曲調が続かないようにする */
+async function findPreviousPresetId(
+	db: ReturnType<typeof drizzle>,
+	todayDate: string,
+): Promise<string | null> {
+	const rows = await db
+		.select({ style: hiphopTracks.style })
+		.from(hiphopTracks)
+		.where(and(eq(hiphopTracks.type, "instrumental"), ne(hiphopTracks.date, todayDate)))
+		.orderBy(desc(hiphopTracks.date))
+		.limit(1);
+	return findPresetByStyle(rows[0]?.style)?.id ?? null;
 }
 
 // --- メイン ---
@@ -375,11 +420,16 @@ export async function generateHiphopTrack(
 		`Generating hiphop track for today ${todayDate} based on yesterday ${yesterdayDate}`,
 	);
 
-	// 1. WorkFlowz から昨日の日記を取得
-	const diaryContent = await fetchDiary(env, yesterdayDate);
+	// 1. WorkFlowz から昨日の日記を取得し、曲の指定 (#beat 行) と本文に分ける
+	const rawDiary = await fetchDiary(env, yesterdayDate);
+	const { diary, directive } = splitBeatDirectives(rawDiary ?? "");
+	const diaryContent = diary || null;
 	let source: "diary" | "weather" = "diary";
+	if (directive) {
+		console.log(`Beat directive found: ${directive.raw}`);
+	}
 
-	// 2. 日記がなければ天気にフォールバック
+	// 2. 日記がなければ天気にフォールバック (#beat 行だけの日も、指定は使いつつ気分は天気から)
 	let contentForPrompt: string;
 	if (diaryContent) {
 		contentForPrompt = diaryContent;
@@ -391,12 +441,20 @@ export async function generateHiphopTrack(
 		console.log("Using weather fallback for hiphop track");
 	}
 
-	// 3. Gemini でスタイル・タイトルを生成
+	// 3. 曲調を決め (指定が無ければランダム、前日と同じ曲調は避ける)、Gemini でスタイル・タイトルを生成
+	const selection = selectBeat(directive, {
+		excludePresetId: await findPreviousPresetId(db, todayDate),
+	});
+	console.log(
+		`Beat preset: ${selection.preset.id} (${selection.presetFromDirective ? "diary" : "random"}), ${selection.bpm}bpm`,
+	);
 	const { style, title, prompt } = await buildTrackPrompt(
 		ai,
 		contentForPrompt,
 		todayDate,
 		source,
+		selection,
+		directive,
 	);
 	console.log(`Track style: ${style}, title: ${title}`);
 
@@ -462,7 +520,8 @@ export async function generateHiphopTrack(
 
 	console.log(`Hiphop track generation completed for ${todayDate}`);
 	const sourceLabel = source === "diary" ? "日記" : "天気";
-	return `Hiphopトラックを生成 (${sourceLabel}ベース: ${todayDate}) - ${track.title || title}`;
+	const presetLabel = `${selection.preset.label}${selection.presetFromDirective ? "・日記で指定" : ""}`;
+	return `Hiphopトラックを生成 (${sourceLabel}ベース: ${todayDate}, ${presetLabel}) - ${track.title || title}`;
 }
 
 /**
@@ -481,6 +540,10 @@ export async function generateHiphopTrackWithPrompt(
 	}
 
 	const db = drizzle(env.DB);
+	// 日記は公開ページに出るので、#beat 行が混ざっていたら外しておく
+	if (diaryContent) {
+		diaryContent = splitBeatDirectives(diaryContent).diary || null;
+	}
 
 	console.log(`Generating hiphop track for ${targetDate} with custom prompt`);
 	console.log(`Style: ${customStyle}, Title: ${customTitle}`);

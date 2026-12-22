@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { useFetcher } from "react-router";
 import { ActionFeedback } from "./feedback";
+import { BeatGuide } from "./beat-guide";
+import { getPreset, splitBeatDirectives } from "~/hiphop/beat-styles";
 
 type TrackEntry = {
 	id: number;
@@ -63,7 +65,8 @@ export function MusicSection({
 		const result = diaryData.diaryResult as string | null;
 		if (result && diaryResult !== result) {
 			setDiaryResult(result);
-			setCustomDiary(result);
+			// 公開ページに出る日記には #beat 行を残さない
+			setCustomDiary(splitBeatDirectives(result).diary);
 			setCustomDate(diaryTestDate);
 		}
 	}
@@ -132,6 +135,13 @@ export function MusicSection({
 				</div>
 			</div>
 
+			<BeatGuide
+				onUseStyle={(style, title) => {
+					setCustomStyle(style);
+					if (title) setCustomTitle(title);
+				}}
+			/>
+
 			{/* 日記取得テスト */}
 			<div className="mb-4 border border-gray-800 rounded-lg p-4 bg-gray-900/30">
 				<h3 className="text-sm font-semibold text-blue-400 mb-3">
@@ -176,6 +186,7 @@ export function MusicSection({
 						<pre className="whitespace-pre-wrap break-words text-xs text-gray-300 font-sans bg-gray-900/50 p-3 rounded max-h-48 overflow-y-auto border border-gray-700">
 							{diaryResult}
 						</pre>
+						<DiaryDirectiveSummary diary={diaryResult} />
 					</div>
 				)}
 			</div>
@@ -539,5 +550,25 @@ function MusicTrackCard({
 				)}
 			</div>
 		</article>
+	);
+}
+
+/** 取得した日記に #beat 行があれば、どう読まれたかを表示する */
+function DiaryDirectiveSummary({ diary }: { diary: string }) {
+	const { directive } = splitBeatDirectives(diary);
+	if (!directive) {
+		return <p className="mt-1 text-xs text-gray-500">#beat 行なし → 曲調はランダム</p>;
+	}
+	const preset = getPreset(directive.presetId);
+	const parts = [
+		`曲調: ${preset ? preset.label : "ランダム"}`,
+		directive.bpm ? `${directive.bpm}bpm` : null,
+		directive.title ? `タイトル: ${directive.title}` : null,
+		directive.hint ? `雰囲気: ${directive.hint}` : null,
+	].filter(Boolean);
+	return (
+		<p className="mt-1 text-xs text-amber-300">
+			#beat の指定あり → {parts.join(" / ")}
+		</p>
 	);
 }

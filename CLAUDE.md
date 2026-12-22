@@ -197,6 +197,8 @@ export async function loader({ context }: Route.LoaderArgs) {
 - `WORKFLOWZ_DIARY_NODE_ID`: WorkFlowz の「📕 日記」ノードのフル UUID
 - `WORKFLOWZ_BASE_URL` (任意): 省略時は `https://workflowz.nw-union.net`
 
+Hiphop トラックの曲調は `app/hiphop/beat-styles.ts` の候補 (Hiphop のサブジャンル・BPM・楽器) からランダムに選ぶ。日記の行頭に `#beat トラップ 140bpm タイトル:〇〇` のように書くと曲調を指定でき、`#beat` 行は日記本文から外してプロンプトや公開ページに混ぜない (書き方は /debug の Hiphop タブに説明あり)。
+
 日記の取得は `workers/workflowz.ts` に集約 (ヒーロー画像・Hiphop トラック・デバッグページが共有)。日記ノード直下から前日の日付ノード (`Thu, Dec 18, 2026` / `2026-12-18` 等) を探し、その下の `@hidelberq` の行の子孫を日記として使う。
 
 ## CI/CD
