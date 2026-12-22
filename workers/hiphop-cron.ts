@@ -1,8 +1,18 @@
-import { GoogleGenAI } from "@google/genai";
+import { type GenerateContentResponse, GoogleGenAI } from "@google/genai";
 import { drizzle } from "drizzle-orm/d1";
 import { hiphopTracks } from "../app/db/schema";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { fetchDiary } from "./workflowz";
+import {
+	type BeatDirective,
+	type BeatSelection,
+	composeStyle,
+	DEFAULT_DURATION_RANGE,
+	findPresetByStyle,
+	randomDuration,
+	selectBeat,
+	splitBeatDirectives,
+} from "../app/hiphop/beat-styles";
 
 /**
  * 日本時間で「昨日」の日付を YYYY-MM-DD で返す
@@ -65,8 +75,13 @@ async function fetchYesterdayWeather(
 // --- Suno API (sunoapi.org) ---
 
 const SUNO_API_BASE = "https://api.sunoapi.org/api/v1";
-// V4 は非推奨だが後方互換のため受け付けられている。変更すると曲調や消費クレジットが変わるので据え置く
-const SUNO_MODEL = "V4";
+// V4〜V5_5 は非推奨 (docs.sunoapi.org の generate-music)。V6 系のうち最新の V6_1 を使う
+const SUNO_MODEL = "V6_1";
+// V6 系は duration (10〜360 秒) を指定でき、省略時の既定は 20 秒とされているので毎回明示する。
+// 長さは曲調ごとの範囲 (既定 150〜240 秒) からランダム、または日記の #beat で指定する
+// V6 系の style は 1000 文字まで、title は 80 文字まで
+const SUNO_STYLE_MAX = 1000;
+const SUNO_TITLE_MAX = 80;
 
 interface SunoApiResponse<T> {
 	code: number;
@@ -164,12 +179,31 @@ export async function getSunoCredits(apiKey: string): Promise<number> {
 }
 
 /**
+ * 残りクレジットを取得する。失敗しても生成は止めない (消費量の記録に使うだけ)
+ */
+async function tryGetSunoCredits(apiKey: string): Promise<number | null> {
+	try {
+		return await getSunoCredits(apiKey);
+	} catch (e) {
+		console.error("Failed to get Suno credits:", e);
+		return null;
+	}
+}
+
+/** 生成前後の残りクレジットから消費量の説明を作る */
+function describeCreditUsage(before: number | null, after: number | null): string | null {
+	if (before === null || after === null) return null;
+	return `消費 ${before - after} クレジット (残り ${after})`;
+}
+
+/**
  * Suno API でインストゥルメンタルトラックを生成
  */
 async function generateSunoTrack(
 	apiKey: string,
 	style: string,
 	title: string,
+	durationSeconds: number,
 ): Promise<string> {
 	const response = await fetch(`${SUNO_API_BASE}/generate`, {
 		method: "POST",
@@ -180,10 +214,10 @@ async function generateSunoTrack(
 		body: JSON.stringify({
 			customMode: true,
 			instrumental: true,
-			// V4 の style は 200 文字まで、title は 80 文字まで
-			style: style.slice(0, 200),
-			title: title.slice(0, 80),
+			style: style.slice(0, SUNO_STYLE_MAX),
+			title: title.slice(0, SUNO_TITLE_MAX),
 			model: SUNO_MODEL,
+			duration: durationSeconds,
 			callBackUrl: "https://hidelberq.com/api/suno-callback",
 		}),
 	});
@@ -276,75 +310,113 @@ async function downloadAudio(url: string): Promise<ArrayBuffer> {
 
 // --- Gemini プロンプト生成 ---
 
+function readGeminiText(response: GenerateContentResponse): string {
+	try {
+		return response.text ?? "";
+	} catch {
+		const parts = response.candidates?.[0]?.content?.parts;
+		if (!parts) return "";
+		return parts
+			.filter((p: { text?: string }) => typeof p.text === "string")
+			.map((p: { text?: string }) => p.text)
+			.join("");
+	}
+}
+
 /**
- * 日記/天気内容からHiphopトラックのスタイルとタイトルを生成
+ * 日記/天気内容と、決めた曲調から Hiphop トラックのスタイルとタイトルを生成する。
+ * ジャンル・BPM・楽器はコードで決め (ランダム or 日記の指定)、Gemini には気分の言葉とタイトルだけを考えさせる。
  */
 async function buildTrackPrompt(
 	ai: GoogleGenAI,
 	content: string,
 	dateStr: string,
 	source: "diary" | "weather",
+	selection: BeatSelection,
+	directive: BeatDirective | null,
 ): Promise<{ style: string; title: string; prompt: string }> {
 	const context =
 		source === "diary"
 			? `以下は ${dateStr} の日記です:\n${content}`
 			: `以下は ${dateStr} の天気情報です:\n${content}`;
+	const hintLine = directive?.hint
+		? `\n- 作者からの指定: 「${directive.hint}」。これを英語の Suno 向けスタイルタグに直して hint に入れる（曲調の指定と矛盾しない範囲で）`
+		: "\n- 作者からの指定は無いので hint は空文字";
 
 	const generationPrompt = `${context}
 
 上記の内容を元に、Hiphopインストゥルメンタルトラックの情報を生成してください。
 
+曲調はすでに決まっています:
+- ジャンル: ${selection.preset.genre}
+- BPM: ${selection.bpm}
+- 楽器: ${selection.instruments.join(", ")}
+
 要件:
-- 日記/天気の内容の気分やテーマを反映したHiphopビートのスタイルを考える
-- スタイルは英語で、Suno AI の音楽生成に適した形式にする
-- タイトルは日本語で、日記の内容を反映した短いもの（10文字以内）
+- mood: 日記/天気の気分やテーマを表す英語の言葉を 2〜4 個、カンマ区切り（ジャンル名・BPM・アーティスト名は入れない）${hintLine}
+- title: 日本語で、日記の内容を反映した短いもの（10文字以内）
 - JSON形式のみを出力（説明不要）
 
 出力例:
-{"style": "lo-fi hip-hop, chill trap, jazzy beats, 85bpm", "title": "雨の帰り道"}`;
+{"mood": "nostalgic, rainy night, hopeful", "hint": "", "title": "雨の帰り道"}`;
 
 	const response = await ai.models.generateContent({
 		model: "gemini-2.5-flash",
 		contents: generationPrompt,
 	});
+	const text = readGeminiText(response);
 
-	let text = "";
+	let mood = "";
+	let hint = "";
+	let title = "";
 	try {
-		text = response.text ?? "";
-	} catch {
-		const parts = response.candidates?.[0]?.content?.parts;
-		if (parts) {
-			text = parts
-				.filter((p: { text?: string }) => typeof p.text === "string")
-				.map((p: { text?: string }) => p.text)
-				.join("");
-		}
-	}
-
-	try {
-		// JSON部分を抽出
 		const jsonMatch = text.match(/\{[\s\S]*\}/);
 		if (jsonMatch) {
-			const parsed = JSON.parse(jsonMatch[0]) as {
-				style: string;
-				title: string;
-			};
-			return {
-				style: parsed.style,
-				title: parsed.title,
-				prompt: text.trim(),
-			};
+			const parsed = JSON.parse(jsonMatch[0]) as { mood?: unknown; hint?: unknown; title?: unknown };
+			mood = typeof parsed.mood === "string" ? parsed.mood : "";
+			hint = typeof parsed.hint === "string" ? parsed.hint : "";
+			title = typeof parsed.title === "string" ? parsed.title.trim() : "";
 		}
 	} catch (e) {
 		console.error("Failed to parse Gemini response as JSON:", e);
 	}
 
-	// フォールバック
+	// ジャンル・BPM を先頭に置き、作者の指定 → 楽器 → 気分の順に詰める (長くなりすぎたら後ろから落ちる)
+	const style = composeStyle([
+		selection.preset.genre,
+		`${selection.bpm}bpm`,
+		"instrumental",
+		hint,
+		selection.instruments.join(", "),
+		mood,
+	]);
+
 	return {
-		style: "hip-hop, boom bap, jazzy, chill vibes, 90bpm",
-		title: `${dateStr} のビート`,
-		prompt: text.trim() || "default hip-hop beat",
+		style,
+		title: directive?.title || title || `${dateStr} のビート`,
+		prompt: JSON.stringify({
+			preset: selection.preset.id,
+			presetFrom: selection.presetFromDirective ? "diary" : "random",
+			bpm: selection.bpm,
+			durationSeconds: selection.durationSeconds,
+			directive: directive?.raw ?? null,
+			gemini: text.trim(),
+		}),
 	};
+}
+
+/** 直近のトラック (今日以外) の曲調。ランダムで同じ曲調が続かないようにする */
+async function findPreviousPresetId(
+	db: ReturnType<typeof drizzle>,
+	todayDate: string,
+): Promise<string | null> {
+	const rows = await db
+		.select({ style: hiphopTracks.style })
+		.from(hiphopTracks)
+		.where(and(eq(hiphopTracks.type, "instrumental"), ne(hiphopTracks.date, todayDate)))
+		.orderBy(desc(hiphopTracks.date))
+		.limit(1);
+	return findPresetByStyle(rows[0]?.style)?.id ?? null;
 }
 
 // --- メイン ---
@@ -375,11 +447,16 @@ export async function generateHiphopTrack(
 		`Generating hiphop track for today ${todayDate} based on yesterday ${yesterdayDate}`,
 	);
 
-	// 1. WorkFlowz から昨日の日記を取得
-	const diaryContent = await fetchDiary(env, yesterdayDate);
+	// 1. WorkFlowz から昨日の日記を取得し、曲の指定 (#beat 行) と本文に分ける
+	const rawDiary = await fetchDiary(env, yesterdayDate);
+	const { diary, directive } = splitBeatDirectives(rawDiary ?? "");
+	const diaryContent = diary || null;
 	let source: "diary" | "weather" = "diary";
+	if (directive) {
+		console.log(`Beat directive found: ${directive.raw}`);
+	}
 
-	// 2. 日記がなければ天気にフォールバック
+	// 2. 日記がなければ天気にフォールバック (#beat 行だけの日も、指定は使いつつ気分は天気から)
 	let contentForPrompt: string;
 	if (diaryContent) {
 		contentForPrompt = diaryContent;
@@ -391,17 +468,26 @@ export async function generateHiphopTrack(
 		console.log("Using weather fallback for hiphop track");
 	}
 
-	// 3. Gemini でスタイル・タイトルを生成
+	// 3. 曲調を決め (指定が無ければランダム、前日と同じ曲調は避ける)、Gemini でスタイル・タイトルを生成
+	const selection = selectBeat(directive, {
+		excludePresetId: await findPreviousPresetId(db, todayDate),
+	});
+	console.log(
+		`Beat preset: ${selection.preset.id} (${selection.presetFromDirective ? "diary" : "random"}), ${selection.bpm}bpm, ${selection.durationSeconds}s`,
+	);
 	const { style, title, prompt } = await buildTrackPrompt(
 		ai,
 		contentForPrompt,
 		todayDate,
 		source,
+		selection,
+		directive,
 	);
 	console.log(`Track style: ${style}, title: ${title}`);
 
-	// 4. Suno API でトラック生成
-	const taskId = await generateSunoTrack(sunoApiKey, style, title);
+	// 4. Suno API でトラック生成 (前後の残りクレジットで 1 曲あたりの消費を記録する)
+	const creditsBefore = await tryGetSunoCredits(sunoApiKey);
+	const taskId = await generateSunoTrack(sunoApiKey, style, title, selection.durationSeconds);
 	console.log(`Suno task created: ${taskId}`);
 
 	// 5. ポーリングで完了を待つ
@@ -409,6 +495,15 @@ export async function generateHiphopTrack(
 	console.log(
 		`Track generated: ${track.title} (${track.duration}s) - ${track.audioUrl}`,
 	);
+	const creditsAfter = await tryGetSunoCredits(sunoApiKey);
+	const creditUsage = describeCreditUsage(creditsBefore, creditsAfter);
+	if (creditUsage) console.log(`Suno credits: ${creditUsage}`);
+	const promptRecord = JSON.stringify({
+		...(JSON.parse(prompt) as Record<string, unknown>),
+		model: SUNO_MODEL,
+		creditsBefore,
+		creditsAfter,
+	});
 
 	// 6. 音声ファイルをダウンロードしてR2に保存
 	const audioData = await downloadAudio(track.audioUrl);
@@ -436,7 +531,7 @@ export async function generateHiphopTrack(
 				r2Key,
 				backupUrl: track.audioUrl,
 				title: track.title || title,
-				prompt,
+				prompt: promptRecord,
 				style,
 				duration: Math.round(track.duration),
 				diaryContent: diaryContent ?? null,
@@ -451,7 +546,7 @@ export async function generateHiphopTrack(
 			r2Key,
 			backupUrl: track.audioUrl,
 			title: track.title || title,
-			prompt,
+			prompt: promptRecord,
 			style,
 			duration: Math.round(track.duration),
 			diaryContent: diaryContent ?? null,
@@ -462,7 +557,9 @@ export async function generateHiphopTrack(
 
 	console.log(`Hiphop track generation completed for ${todayDate}`);
 	const sourceLabel = source === "diary" ? "日記" : "天気";
-	return `Hiphopトラックを生成 (${sourceLabel}ベース: ${todayDate}) - ${track.title || title}`;
+	const presetLabel = `${selection.preset.label}${selection.presetFromDirective ? "・日記で指定" : ""}`;
+	const creditLabel = creditUsage ? `, ${creditUsage}` : "";
+	return `Hiphopトラックを生成 (${sourceLabel}ベース: ${todayDate}, ${presetLabel}${creditLabel}) - ${track.title || title}`;
 }
 
 /**
@@ -481,12 +578,18 @@ export async function generateHiphopTrackWithPrompt(
 	}
 
 	const db = drizzle(env.DB);
+	// 日記は公開ページに出るので、#beat 行が混ざっていたら外しておく
+	if (diaryContent) {
+		diaryContent = splitBeatDirectives(diaryContent).diary || null;
+	}
 
 	console.log(`Generating hiphop track for ${targetDate} with custom prompt`);
 	console.log(`Style: ${customStyle}, Title: ${customTitle}`);
 
 	// Suno API でトラック生成
-	const taskId = await generateSunoTrack(sunoApiKey, customStyle, customTitle);
+	const creditsBefore = await tryGetSunoCredits(sunoApiKey);
+	const durationSeconds = randomDuration(DEFAULT_DURATION_RANGE);
+	const taskId = await generateSunoTrack(sunoApiKey, customStyle, customTitle, durationSeconds);
 	console.log(`Suno task created: ${taskId}`);
 
 	// ポーリングで完了を待つ
@@ -494,6 +597,8 @@ export async function generateHiphopTrackWithPrompt(
 	console.log(
 		`Track generated: ${track.title} (${track.duration}s) - ${track.audioUrl}`,
 	);
+	const creditsAfter = await tryGetSunoCredits(sunoApiKey);
+	const creditUsage = describeCreditUsage(creditsBefore, creditsAfter);
 
 	// 音声ファイルをダウンロードしてR2に保存
 	const audioData = await downloadAudio(track.audioUrl);
@@ -513,7 +618,14 @@ export async function generateHiphopTrackWithPrompt(
 		.where(and(eq(hiphopTracks.date, targetDate), eq(hiphopTracks.type, "instrumental")))
 		.limit(1);
 
-	const prompt = JSON.stringify({ style: customStyle, title: customTitle });
+	const prompt = JSON.stringify({
+		style: customStyle,
+		title: customTitle,
+		model: SUNO_MODEL,
+		durationSeconds,
+		creditsBefore,
+		creditsAfter,
+	});
 
 	if (existing.length > 0) {
 		await db
@@ -546,5 +658,6 @@ export async function generateHiphopTrackWithPrompt(
 		});
 	}
 
-	return `${targetDate} のトラックをカスタム生成しました - ${customTitle}`;
+	const creditLabel = creditUsage ? ` (${creditUsage})` : "";
+	return `${targetDate} のトラックをカスタム生成しました${creditLabel} - ${customTitle}`;
 }

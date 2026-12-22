@@ -3,6 +3,7 @@ import {drizzle} from "drizzle-orm/d1";
 import {heroImages} from "../app/db/schema";
 import {eq} from "drizzle-orm";
 import {fetchDiary} from "./workflowz";
+import {splitBeatDirectives} from "../app/hiphop/beat-styles";
 
 /**
  * 日本時間で「昨日」の日付を YYYY-MM-DD で返す
@@ -199,7 +200,9 @@ export async function generateHeroImage(env: Env): Promise<string | null> {
     );
 
     // 1. WorkFlowz から昨日の日記を取得
-    const diaryContent = await fetchDiary(env, yesterdayDate);
+    // Hiphop トラック用の指定行 (#beat) は画像のプロンプトに混ぜない
+    const rawDiary = await fetchDiary(env, yesterdayDate);
+    const diaryContent = splitBeatDirectives(rawDiary ?? "").diary || null;
     let source: "diary" | "weather" = "diary";
 
     // 2. 日記がなければ天気にフォールバック
