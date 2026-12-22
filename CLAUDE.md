@@ -135,6 +135,8 @@ export async function loader({ context }: Route.LoaderArgs) {
 | `newsCache` | ニュースコンテキストキャッシュ (日次) |
 | `scrapeSites` | スクレイパーサイト設定 (siteId, url, parserId) |
 | `scrapedArticles` | スクレイピング済み記事 (articleUrl unique, usedForTweet flag) |
+| `hiphopTracks` | その日に使う Hiphop トラック (date + type で 1 行) |
+| `hiphopTrackTakes` | Hiphop トラックの候補 (テイク)。生成し直しても前の曲を残し、/debug で使う曲を切り替える |
 
 **スキーマ変更後**: `bun run db:generate` → `bun run db:migrate:local` の順で実行。
 

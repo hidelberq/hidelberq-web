@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text, unique } from "drizzle-orm/sqlite-core";
+import { index, integer, sqliteTable, text, unique } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 
 export const tweets = sqliteTable("tweets", {
@@ -278,6 +278,31 @@ export const hiphopTracks = sqliteTable("hiphop_tracks", {
 	),
 }, (table) => [
 	unique("hiphop_tracks_date_type_unique").on(table.date, table.type),
+]);
+
+// Hiphop トラックの候補 (テイク)。生成し直しても前の曲を消さずに残し、
+// hiphop_tracks (その日に使う曲) をどのテイクにするか切り替えられるようにする。
+// hiphop_tracks の r2_key と同じ r2_key のテイクが、いま使われている曲
+export const hiphopTrackTakes = sqliteTable("hiphop_track_takes", {
+	id: integer("id").primaryKey({ autoIncrement: true }),
+	date: text("date").notNull(), // YYYY-MM-DD
+	type: text("type").notNull(), // "instrumental"
+	r2Key: text("r2_key").notNull(), // R2キー (hiphop/YYYY-MM-DD/instrumental-xxxx.mp3)
+	backupUrl: text("backup_url"), // Suno APIの元URL
+	title: text("title"),
+	prompt: text("prompt"),
+	style: text("style"),
+	duration: integer("duration"),
+	diaryContent: text("diary_content"),
+	source: text("source").notNull(), // "diary" | "weather" | "manual"
+	sunoTaskId: text("suno_task_id"),
+	sunoAudioId: text("suno_audio_id"), // Suno の曲ごとの ID (1 タスクで複数曲できる)
+	createdAt: integer("created_at", { mode: "timestamp" }).default(
+		sql`(strftime('%s', 'now'))`,
+	),
+}, (table) => [
+	unique("hiphop_track_takes_r2_key_unique").on(table.r2Key),
+	index("hiphop_track_takes_date_type_idx").on(table.date, table.type),
 ]);
 
 // 社会リズム療法 行動記録票

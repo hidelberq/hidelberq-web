@@ -15,13 +15,28 @@ type TrackEntry = {
 	prompt: string | null;
 	diaryContent: string | null;
 	sunoTaskId: string | null;
+	r2Key: string | null;
+};
+
+type TakeEntry = {
+	id: number;
+	date: string;
+	type: string;
+	title: string | null;
+	style: string | null;
+	duration: number | null;
+	r2Key: string;
+	sunoTaskId: string | null;
+	createdAt: string | null;
 };
 
 export function MusicSection({
 	trackEntries,
+	trackTakes,
 	trackCount,
 }: {
 	trackEntries: TrackEntry[];
+	trackTakes: TakeEntry[];
 	trackCount: number;
 }) {
 	const generateFetcher = useFetcher();
@@ -343,6 +358,8 @@ export function MusicSection({
 				</uploadFetcher.Form>
 			</div>
 
+			<ImportSunoTaskForm />
+
 			{/* トラック一覧 */}
 			{trackEntries.length === 0 ? (
 				<div className="p-8 text-center text-gray-500 border border-gray-800 rounded-lg">
@@ -355,6 +372,7 @@ export function MusicSection({
 							key={entry.id}
 							entry={entry}
 							isLatest={index === 0}
+							takes={trackTakes.filter((t) => t.date === entry.date && t.type === entry.type)}
 						/>
 					))}
 				</div>
@@ -366,9 +384,11 @@ export function MusicSection({
 function MusicTrackCard({
 	entry,
 	isLatest,
+	takes,
 }: {
 	entry: TrackEntry;
 	isLatest: boolean;
+	takes: TakeEntry[];
 }) {
 	const deleteFetcher = useFetcher();
 	const titleFetcher = useFetcher();
@@ -503,7 +523,7 @@ function MusicTrackCard({
 					<audio
 						controls
 						preload="none"
-						src={`/daily-track/audio/${entry.date}/${entry.type}`}
+						src={`/daily-track/audio/${entry.date}/${entry.type}${entry.r2Key ? `?v=${encodeURIComponent(entry.r2Key)}` : ""}`}
 						className="h-8 w-full [&::-webkit-media-controls-panel]:bg-gray-800"
 					/>
 					<a
@@ -548,8 +568,118 @@ function MusicTrackCard({
 						Task: {entry.sunoTaskId}
 					</p>
 				)}
+
+				{takes.length > 0 && <TakeList takes={takes} activeR2Key={entry.r2Key} />}
 			</div>
 		</article>
+	);
+}
+
+/** その日のテイク (生成し直した前の曲や 2 曲目の候補) の一覧。試聴と切り替えができる */
+function TakeList({ takes, activeR2Key }: { takes: TakeEntry[]; activeR2Key: string | null }) {
+	const selectFetcher = useFetcher();
+	const isSelecting = selectFetcher.state !== "idle";
+	const feedback = selectFetcher.data as Record<string, unknown> | undefined;
+
+	return (
+		<details className="text-xs" open={takes.length > 1}>
+			<summary className="text-gray-400 cursor-pointer hover:text-gray-300">
+				テイク ({takes.length}曲)
+			</summary>
+			<ActionFeedback data={feedback} />
+			<ul className="mt-2 space-y-2">
+				{takes.map((take) => {
+					const isActive = take.r2Key === activeR2Key;
+					return (
+						<li
+							key={take.id}
+							className={`rounded border p-2 ${isActive ? "border-pink-500/40 bg-pink-500/5" : "border-gray-800"}`}
+						>
+							<div className="flex items-center justify-between gap-2">
+								<span className="text-gray-300 truncate">
+									#{take.id} {take.title ?? "(無題)"}
+									{take.duration ? ` · ${Math.floor(take.duration / 60)}:${(take.duration % 60).toString().padStart(2, "0")}` : ""}
+								</span>
+								{isActive ? (
+									<span className="shrink-0 text-pink-400">使用中</span>
+								) : (
+									<selectFetcher.Form method="post" className="shrink-0">
+										<input type="hidden" name="intent" value="select-hiphop-take" />
+										<input type="hidden" name="takeId" value={take.id} />
+										<button
+											type="submit"
+											disabled={isSelecting}
+											className="text-pink-400 hover:text-pink-300 px-2 py-0.5 rounded border border-pink-500/30 disabled:opacity-50"
+										>
+											これを使う
+										</button>
+									</selectFetcher.Form>
+								)}
+							</div>
+							<audio
+								controls
+								preload="none"
+								src={`/daily-track/audio/${take.date}/${take.type}?take=${take.id}`}
+								className="mt-1 h-8 w-full"
+							/>
+							{take.style && <p className="mt-1 text-gray-600 truncate">Style: {take.style}</p>}
+							{take.createdAt && (
+								<p className="text-[10px] text-gray-700">
+									作成: {new Date(take.createdAt).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}
+									{take.sunoTaskId ? ` · Task: ${take.sunoTaskId}` : ""}
+								</p>
+							)}
+						</li>
+					);
+				})}
+			</ul>
+		</details>
+	);
+}
+
+/** 過去の Suno タスクの曲をテイクとして取り込むフォーム (上書きされた曲を取り戻す用) */
+function ImportSunoTaskForm() {
+	const importFetcher = useFetcher();
+	const isImporting = importFetcher.state !== "idle";
+	const feedback = importFetcher.data as Record<string, unknown> | undefined;
+
+	return (
+		<div className="mb-4 border border-gray-800 rounded-lg p-4 bg-gray-900/30">
+			<ActionFeedback data={feedback} />
+			<h3 className="text-sm font-semibold text-emerald-400 mb-2">Suno のタスクから曲を取り込む</h3>
+			<p className="text-xs text-gray-500 mb-3">
+				前に生成した曲を、Suno のタスク ID からテイクとして取り込みます（使う曲は切り替えません）。
+				Suno 側のファイルは生成から 14 日ほどで消えます。クレジットは使いません。
+			</p>
+			<importFetcher.Form method="post" className="flex flex-wrap gap-2 items-end">
+				<input type="hidden" name="intent" value="import-suno-task" />
+				<div>
+					<label className="block text-xs text-gray-400 mb-1">日付</label>
+					<input
+						type="date"
+						name="date"
+						required
+						className="bg-gray-900 border border-gray-700 rounded px-3 py-2 text-sm text-gray-300 focus:border-emerald-500/50 focus:outline-none"
+					/>
+				</div>
+				<div className="flex-1 min-w-48">
+					<label className="block text-xs text-gray-400 mb-1">Suno のタスク ID</label>
+					<input
+						type="text"
+						name="taskId"
+						required
+						className="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2 text-sm text-gray-300 focus:border-emerald-500/50 focus:outline-none"
+					/>
+				</div>
+				<button
+					type="submit"
+					disabled={isImporting}
+					className="text-sm text-emerald-400 hover:text-emerald-300 px-4 py-2 rounded bg-emerald-500/10 border border-emerald-500/30 disabled:opacity-50"
+				>
+					{isImporting ? "取り込み中..." : "取り込む"}
+				</button>
+			</importFetcher.Form>
+		</div>
 	);
 }
 
