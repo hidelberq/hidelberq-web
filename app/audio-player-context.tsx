@@ -8,6 +8,7 @@ import {
 	type ReactNode,
 } from "react";
 import { Link } from "react-router";
+import { heroImagePath, takePagePath, trackAudioPath, trackPagePath } from "./daily-track/links";
 
 // 再生対象のトラック情報
 export type AudioTrack = {
@@ -17,7 +18,15 @@ export type AudioTrack = {
 	style: string | null;
 	duration: number | null;
 	source: string;
+	/** 同じ日の別テイクを再生するとき (省略時はその日に使っている曲) */
+	takeId?: number | null;
 };
+
+/** 同じ曲か (日付・種類・テイク) */
+export function isSameTrack(a: AudioTrack | undefined, b: AudioTrack | undefined): boolean {
+	if (!a || !b) return false;
+	return a.date === b.date && a.type === b.type && (a.takeId ?? null) === (b.takeId ?? null);
+}
 
 type AudioPlayerContextType = {
 	// 状態
@@ -57,14 +66,26 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
 	const autoAdvancingRef = useRef(false);
 
 	const track = tracks[currentIndex] as AudioTrack | undefined;
-	const audioSrc = track
-		? `/daily-track/audio/${track.date}/${track.type}`
-		: "";
+	const audioSrc = track ? trackAudioPath(track.date, track.type, track.takeId) : "";
+
+	// setPlaylist から今の曲を参照するため (依存に入れると一覧ページの effect が毎回走る)
+	const currentTrackRef = useRef<AudioTrack | undefined>(undefined);
+	currentTrackRef.current = track;
 
 	const setPlaylist = useCallback(
-		(newTracks: AudioTrack[], startIndex = 0) => {
+		(newTracks: AudioTrack[], startIndex?: number) => {
+			// 曲の詳細ページから一覧に戻ったときなど、再生中の曲が新しいリストにあれば止めずにそのまま続ける
+			const current = currentTrackRef.current;
+			if (startIndex === undefined && current) {
+				const keep = newTracks.findIndex((t) => isSameTrack(t, current));
+				if (keep >= 0) {
+					setTracks(newTracks);
+					setCurrentIndex(keep);
+					return;
+				}
+			}
 			setTracks(newTracks);
-			setCurrentIndex(startIndex);
+			setCurrentIndex(startIndex ?? 0);
 			setProgress(0);
 			setCurrentTime(0);
 			setDuration(0);
@@ -75,9 +96,7 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
 	const playTrack = useCallback(
 		(target: AudioTrack) => {
 			// 現在のプレイリストから同じトラックを探す
-			const idx = tracks.findIndex(
-				(t) => t.date === target.date && t.type === target.type,
-			);
+			const idx = tracks.findIndex((t) => isSameTrack(t, target));
 			if (idx >= 0) {
 				setCurrentIndex(idx);
 				setIsPlaying(true);
@@ -138,7 +157,69 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
 		setCurrentTime(0);
 		setDuration(0);
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [currentIndex, track?.date, track?.type]);
+	}, [track?.date, track?.type, track?.takeId]);
+
+	// ロック画面・通知・Bluetooth の操作 (PWA やバックグラウンド再生で使う)
+	useEffect(() => {
+		if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+		if (!track) {
+			navigator.mediaSession.metadata = null;
+			return;
+		}
+		navigator.mediaSession.metadata = new MediaMetadata({
+			title: track.title || "Untitled Track",
+			artist: "hidelberq",
+			album: `Daily Hiphop Track ${track.date}`,
+			artwork: [
+				{ src: heroImagePath(track.date), sizes: "1024x576" },
+				{ src: "/icon-512.png", sizes: "512x512", type: "image/png" },
+			],
+		});
+	}, [track?.date, track?.type, track?.takeId, track?.title]);
+
+	useEffect(() => {
+		if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+		navigator.mediaSession.playbackState = track
+			? isPlaying
+				? "playing"
+				: "paused"
+			: "none";
+	}, [isPlaying, track]);
+
+	useEffect(() => {
+		if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+		const ms = navigator.mediaSession;
+		const set = (
+			action: MediaSessionAction,
+			handler: MediaSessionActionHandler | null,
+		) => {
+			try {
+				ms.setActionHandler(action, handler);
+			} catch {
+				// 対応していない操作は無視する
+			}
+		};
+		set("play", () => {
+			audioRef.current?.play();
+		});
+		set("pause", () => {
+			audioRef.current?.pause();
+		});
+		// 一覧は新しい順なので「次の曲」は index が小さい方 (next/prev の定義に合わせる)
+		set("nexttrack", currentIndex > 0 ? next : null);
+		set("previoustrack", currentIndex < tracks.length - 1 ? prev : null);
+		set("seekto", (details) => {
+			const audio = audioRef.current;
+			if (audio && typeof details.seekTime === "number") {
+				audio.currentTime = details.seekTime;
+			}
+		});
+		return () => {
+			for (const action of ["play", "pause", "nexttrack", "previoustrack", "seekto"] as const) {
+				set(action, null);
+			}
+		};
+	}, [currentIndex, tracks.length, next, prev]);
 
 	const value: AudioPlayerContextType = {
 		tracks,
@@ -242,7 +323,7 @@ function PersistentMiniPlayer() {
 			<div className="max-w-4xl mx-auto px-4 py-2 flex items-center gap-2 sm:gap-3">
 				{/* トラック情報 */}
 				<Link
-					to="/daily-track"
+					to={track.takeId ? takePagePath(track.date, track.takeId) : trackPagePath(track.date)}
 					className="flex-1 min-w-0 flex items-center gap-2 sm:gap-3 group"
 				>
 					<div className="flex-shrink-0 w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-gradient-to-br from-fuchsia-500/30 to-cyan-500/30 border border-white/10 flex items-center justify-center">
