@@ -2,16 +2,19 @@ import type { Route } from "./+types/daily-track-embed";
 import { drizzle } from "drizzle-orm/d1";
 import { and, eq } from "drizzle-orm";
 import { hiphopTracks } from "../db/schema";
+import { getTake } from "../../workers/hiphop-takes";
 import {
 	audioMimeType,
 	escapeHtml,
 	isValidTrackDate,
+	parseTakeId,
+	takePagePath,
 	trackAudioPath,
 	trackPagePath,
 } from "../daily-track/links";
 
 /**
- * 埋め込み用の小さなプレーヤー /daily-track/:date/embed (?type=rap)
+ * 埋め込み用の小さなプレーヤー /daily-track/:date/embed (?type=rap / ?take=テイクID)
  * X (Twitter) の player カードなど、iframe で埋め込むサービス向け。
  * サイト全体のレイアウト (ミニプレイヤー・PWA のインストール案内・Service Worker) を載せないよう、HTML を直接返す。
  */
@@ -23,23 +26,37 @@ export async function loader({ params, request, context }: Route.LoaderArgs) {
 	const url = new URL(request.url);
 	const type = url.searchParams.get("type") === "rap" ? "rap" : "instrumental";
 
+	const takeParam = url.searchParams.get("take");
+	const takeId = parseTakeId(takeParam);
+	if (takeParam !== null && takeId === null) {
+		return new Response("Not Found", { status: 404 });
+	}
+
 	const db = drizzle(context.cloudflare.env.DB);
-	const [track] = await db
-		.select({
-			title: hiphopTracks.title,
-			r2Key: hiphopTracks.r2Key,
-		})
-		.from(hiphopTracks)
-		.where(and(eq(hiphopTracks.date, date), eq(hiphopTracks.type, type)))
-		.limit(1);
+	let track: { title: string | null; r2Key: string | null } | undefined;
+	if (takeId !== null) {
+		// 同じ日の別テイク (1 曲を指し続ける埋め込み)
+		const take = await getTake(db, takeId);
+		track = take && take.date === date && take.type === type ? take : undefined;
+	} else {
+		[track] = await db
+			.select({
+				title: hiphopTracks.title,
+				r2Key: hiphopTracks.r2Key,
+			})
+			.from(hiphopTracks)
+			.where(and(eq(hiphopTracks.date, date), eq(hiphopTracks.type, type)))
+			.limit(1);
+	}
 
 	if (!track) {
 		return new Response("Not Found", { status: 404 });
 	}
 
 	const title = escapeHtml(track.title || "Untitled Track");
-	const pageUrl = escapeHtml(`${url.origin}${trackPagePath(date)}`);
-	const audioUrl = escapeHtml(trackAudioPath(date, type));
+	const pagePath = takeId !== null ? takePagePath(date, takeId) : trackPagePath(date);
+	const pageUrl = escapeHtml(`${url.origin}${pagePath}`);
+	const audioUrl = escapeHtml(trackAudioPath(date, type, takeId));
 	const mimeType = audioMimeType(track.r2Key);
 
 	const html = `<!DOCTYPE html>

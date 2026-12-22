@@ -5,7 +5,11 @@ import {
 	escapeHtml,
 	formatTrackDuration,
 	isValidTrackDate,
+	parseTakeId,
+	sharePagePath,
 	summarizeStyle,
+	takePagePath,
+	trackAudioPath,
 	trackDownloadPath,
 	trackEmbedPath,
 	trackPagePath,
@@ -30,6 +34,33 @@ describe("パス", () => {
 		expect(trackDownloadPath("2026-12-23", "instrumental")).toBe(
 			"/daily-track/audio/2026-12-23/instrumental?download=1",
 		);
+	});
+
+	test("同じ日に複数の曲があるときはテイク ID で 1 曲を指す", () => {
+		expect(takePagePath("2026-12-23", 42)).toBe("/daily-track/2026-12-23/take/42");
+		expect(sharePagePath({ date: "2026-12-23", takeId: 42 })).toBe("/daily-track/2026-12-23/take/42");
+		expect(sharePagePath({ date: "2026-05-09", takeId: null })).toBe("/daily-track/2026-05-09");
+		expect(trackAudioPath("2026-12-23", "instrumental", 42)).toBe(
+			"/daily-track/audio/2026-12-23/instrumental?take=42",
+		);
+		expect(trackAudioPath("2026-12-23", "instrumental", null)).toBe(
+			"/daily-track/audio/2026-12-23/instrumental",
+		);
+		expect(trackDownloadPath("2026-12-23", "instrumental", 42)).toBe(
+			"/daily-track/audio/2026-12-23/instrumental?take=42&download=1",
+		);
+		expect(trackEmbedPath("2026-12-23", "instrumental", 42)).toBe(
+			"/daily-track/2026-12-23/embed?take=42",
+		);
+	});
+
+	test("parseTakeId は正の整数だけ", () => {
+		expect(parseTakeId("42")).toBe(42);
+		expect(parseTakeId("0")).toBeNull();
+		expect(parseTakeId("-1")).toBeNull();
+		expect(parseTakeId("4.2")).toBeNull();
+		expect(parseTakeId("abc")).toBeNull();
+		expect(parseTakeId(null)).toBeNull();
 	});
 });
 

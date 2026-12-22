@@ -3,12 +3,24 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useAudioPlayer, type AudioTrack } from "../audio-player-context";
 import {
 	formatTrackDuration,
+	sharePagePath,
 	trackDownloadPath,
 	trackPagePath,
 } from "./links";
 
 // 公開ページに出してよい項目だけ (日記の中身は持たせない)
-export type PublicTrack = AudioTrack & { id: number };
+export type PublicTrack = Omit<AudioTrack, "takeId"> & {
+	id: number;
+	/** テイク (1 曲) の ID。わかればテイクのページを共有する */
+	takeId: number | null;
+	/** その日に使っている曲か (false なら同じ日の別テイク) */
+	isActive: boolean;
+};
+
+/** 再生・ダウンロードでテイクを指定するか。使っている曲は日付の URL のまま (ほかのページのプレイリストと揃える) */
+export function playbackTakeId(track: PublicTrack): number | null {
+	return track.isActive ? null : track.takeId;
+}
 
 /** 曲の詳細ページの URL を共有する。共有シートが無い環境ではクリップボードにコピーする */
 function ShareButton({ track }: { track: PublicTrack }) {
@@ -22,7 +34,7 @@ function ShareButton({ track }: { track: PublicTrack }) {
 	}, []);
 
 	const handleShare = useCallback(async () => {
-		const url = new URL(trackPagePath(track.date), window.location.origin).toString();
+		const url = new URL(sharePagePath(track), window.location.origin).toString();
 		const title = track.title || "Daily Hiphop Track";
 		// PWA (ホーム画面から開いたとき) はアドレスバーが無いので、共有シートを優先する
 		if (typeof navigator.share === "function") {
@@ -42,7 +54,7 @@ function ShareButton({ track }: { track: PublicTrack }) {
 		} catch {
 			window.prompt("この URL をコピーしてください", url);
 		}
-	}, [track.date, track.title]);
+	}, [track]);
 
 	return (
 		<button
@@ -63,7 +75,7 @@ function ShareButton({ track }: { track: PublicTrack }) {
 function DownloadLink({ track }: { track: PublicTrack }) {
 	return (
 		<a
-			href={trackDownloadPath(track.date, track.type)}
+			href={trackDownloadPath(track.date, track.type, playbackTakeId(track))}
 			download
 			className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-purple-100/80 transition-colors hover:border-cyan-400/40 hover:text-white"
 		>
@@ -81,19 +93,25 @@ export function TrackCard({
 	track,
 	linkToDetail = true,
 	large = false,
+	otherTakeCount = 0,
 }: {
 	track: PublicTrack;
 	/** タイトルを曲の詳細ページへのリンクにする (詳細ページ自身では外す) */
 	linkToDetail?: boolean;
 	large?: boolean;
+	/** 同じ日のほかの曲 (テイク) の数。あれば日付のページへのリンクを出す */
+	otherTakeCount?: number;
 }) {
 	const player = useAudioPlayer();
 	const isRap = track.type === "rap";
 
 	// このトラックが現在グローバルプレイヤーで再生中か判定
 	const currentTrack = player.tracks[player.currentIndex];
+	const takeForPlayback = playbackTakeId(track);
 	const isCurrentTrack =
-		currentTrack?.date === track.date && currentTrack?.type === track.type;
+		currentTrack?.date === track.date &&
+		currentTrack?.type === track.type &&
+		(currentTrack?.takeId ?? null) === takeForPlayback;
 	const isPlaying = isCurrentTrack && player.isPlaying;
 	const progress = isCurrentTrack ? player.progress : 0;
 	const currentTime = isCurrentTrack ? player.currentTime : 0;
@@ -113,6 +131,7 @@ export function TrackCard({
 				style: track.style,
 				duration: track.duration,
 				source: track.source,
+				takeId: takeForPlayback,
 			});
 		}
 	};
@@ -142,6 +161,11 @@ export function TrackCard({
 						}`}>
 							{isRap ? "Rap" : "Instrumental"}
 						</span>
+						{!track.isActive && (
+							<span className="text-[10px] px-2 py-0.5 rounded-full border border-white/15 text-purple-200/70">
+								別テイク
+							</span>
+						)}
 					</div>
 					<span className="text-[10px] uppercase tracking-wider text-purple-300/50 bg-purple-500/10 px-2 py-0.5 rounded">
 						{track.source === "diary" ? "from diary" : track.source === "weather" ? "from weather" : "manual"}
@@ -149,7 +173,7 @@ export function TrackCard({
 				</div>
 				{linkToDetail ? (
 					<h3 className={`${large ? "text-2xl" : "text-lg"} font-bold text-white truncate`}>
-						<Link to={trackPagePath(track.date)} className="hover:text-fuchsia-200 transition-colors" prefetch="intent">
+						<Link to={sharePagePath(track)} className="hover:text-fuchsia-200 transition-colors" prefetch="intent">
 							{title}
 						</Link>
 					</h3>
@@ -216,6 +240,15 @@ export function TrackCard({
 			<div className="flex flex-wrap items-center gap-2 px-5 pb-4">
 				<ShareButton track={track} />
 				<DownloadLink track={track} />
+				{otherTakeCount > 0 && (
+					<Link
+						to={trackPagePath(track.date)}
+						prefetch="intent"
+						className="ml-auto text-xs text-purple-300/60 hover:text-purple-200"
+					>
+						この日はほかに {otherTakeCount} 曲 &rarr;
+					</Link>
+				)}
 			</div>
 		</div>
 	);

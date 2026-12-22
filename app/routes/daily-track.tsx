@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 import { drizzle } from "drizzle-orm/d1";
-import { desc } from "drizzle-orm";
-import { hiphopTracks } from "../db/schema";
+import { desc, inArray } from "drizzle-orm";
+import { hiphopTrackTakes, hiphopTracks } from "../db/schema";
 import { useAudioPlayer } from "../audio-player-context";
 import { TrackCard } from "../daily-track/track-card";
 import type { Route } from "./+types/daily-track";
@@ -31,7 +31,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 	const db = drizzle(context.cloudflare.env.DB);
 
 	// 公開ページなので日記の中身 (diaryContent) やプロンプトは読み出さない
-	const tracks = await db
+	const rows = await db
 		.select({
 			id: hiphopTracks.id,
 			date: hiphopTracks.date,
@@ -40,10 +40,42 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 			style: hiphopTracks.style,
 			duration: hiphopTracks.duration,
 			source: hiphopTracks.source,
+			r2Key: hiphopTracks.r2Key,
 		})
 		.from(hiphopTracks)
 		.orderBy(desc(hiphopTracks.date))
 		.limit(60);
+
+	// 同じ日に複数の曲 (テイク) があるとき用: 使っている曲のテイク ID と、ほかの曲の数
+	const dates = [...new Set(rows.map((r) => r.date))];
+	const takes =
+		dates.length > 0
+			? await db
+					.select({
+						id: hiphopTrackTakes.id,
+						date: hiphopTrackTakes.date,
+						r2Key: hiphopTrackTakes.r2Key,
+					})
+					.from(hiphopTrackTakes)
+					.where(inArray(hiphopTrackTakes.date, dates))
+			: [];
+	const takeIdByKey = new Map(takes.map((t) => [t.r2Key, t.id]));
+	const takeCountByDate = new Map<string, number>();
+	for (const t of takes) {
+		takeCountByDate.set(t.date, (takeCountByDate.get(t.date) ?? 0) + 1);
+	}
+
+	const tracks = rows.map(({ r2Key, ...t }) => {
+		const takeId = r2Key ? (takeIdByKey.get(r2Key) ?? null) : null;
+		const dayTakes = takeCountByDate.get(t.date) ?? 0;
+		return {
+			...t,
+			takeId,
+			isActive: true,
+			// テイクとして記録されている曲のうち、この曲以外の数 (インストのみ)
+			otherTakeCount: t.type === "instrumental" ? Math.max(0, dayTakes - (takeId ? 1 : 0)) : 0,
+		};
+	});
 
 	return { tracks, origin: new URL(request.url).origin };
 }
@@ -105,7 +137,7 @@ export default function DailyTrackPage({ loaderData }: Route.ComponentProps) {
 						</div>
 					) : (
 						tracks.map((track) => (
-							<TrackCard key={track.id} track={track} />
+							<TrackCard key={track.id} track={track} otherTakeCount={track.otherTakeCount} />
 						))
 					)}
 				</section>

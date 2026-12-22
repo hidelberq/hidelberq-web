@@ -15,26 +15,55 @@ export function isValidTrackDate(date: string | undefined | null): date is strin
 	return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === date;
 }
 
-/** 曲の詳細ページ (共有する URL) */
+/** その日に使っている曲のページ (/debug で使う曲を切り替えると中身が変わる) */
 export function trackPagePath(date: string): string {
 	return `/daily-track/${date}`;
 }
 
-/** 埋め込み用の小さなプレーヤー (twitter:player 用) */
-export function trackEmbedPath(date: string, type: TrackType = "instrumental"): string {
-	return type === "instrumental"
-		? `/daily-track/${date}/embed`
-		: `/daily-track/${date}/embed?type=${type}`;
+/** テイク (1 曲) ごとのページ。同じ日に複数の曲があっても、この URL は 1 曲を指し続ける */
+export function takePagePath(date: string, takeId: number): string {
+	return `/daily-track/${date}/take/${takeId}`;
 }
 
-/** 音声ファイル (その日に使っている曲) */
-export function trackAudioPath(date: string, type: string): string {
-	return `/daily-track/audio/${date}/${type}`;
+/** 共有・リンクに使う URL。テイクがわかればテイクのページ (曲を切り替えても変わらない) */
+export function sharePagePath(track: { date: string; takeId?: number | null }): string {
+	return track.takeId ? takePagePath(track.date, track.takeId) : trackPagePath(track.date);
+}
+
+function withQuery(path: string, query: Record<string, string | number | null | undefined>): string {
+	const params = Object.entries(query)
+		.filter(([, v]) => v !== null && v !== undefined && v !== "")
+		.map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`);
+	return params.length > 0 ? `${path}?${params.join("&")}` : path;
+}
+
+/** 埋め込み用の小さなプレーヤー (twitter:player 用) */
+export function trackEmbedPath(
+	date: string,
+	type: TrackType = "instrumental",
+	takeId?: number | null,
+): string {
+	return withQuery(`/daily-track/${date}/embed`, {
+		type: type === "rap" ? "rap" : null,
+		take: takeId ?? null,
+	});
+}
+
+/** 音声ファイル。テイクを指定しなければ、その日に使っている曲 */
+export function trackAudioPath(date: string, type: string, takeId?: number | null): string {
+	return withQuery(`/daily-track/audio/${date}/${type}`, { take: takeId ?? null });
 }
 
 /** ダウンロード用 (Content-Disposition: attachment で返る) */
-export function trackDownloadPath(date: string, type: string): string {
-	return `${trackAudioPath(date, type)}?download=1`;
+export function trackDownloadPath(date: string, type: string, takeId?: number | null): string {
+	return withQuery(`/daily-track/audio/${date}/${type}`, { take: takeId ?? null, download: 1 });
+}
+
+/** URL のテイク ID (正の整数) を読む */
+export function parseTakeId(value: string | null | undefined): number | null {
+	if (!value || !/^\d{1,10}$/.test(value)) return null;
+	const n = Number(value);
+	return n > 0 ? n : null;
 }
 
 /** その日のヒーロー画像 (共有カードのサムネイルに使う) */
