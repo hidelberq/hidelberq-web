@@ -2,6 +2,7 @@ import {GoogleGenAI} from "@google/genai";
 import {drizzle} from "drizzle-orm/d1";
 import {heroImages} from "../app/db/schema";
 import {eq} from "drizzle-orm";
+import {fetchDiary} from "./workflowz";
 
 /**
  * 日本時間で「昨日」の日付を YYYY-MM-DD で返す
@@ -35,186 +36,6 @@ function getTodayJST(): string {
  */
 function formatDateSlash(date: string): string {
     return date.replace(/-/g, "/");
-}
-
-// --- Workflowy API ---
-
-interface WorkflowyNode {
-    id: string;
-    name: string;
-    note: string | null;
-    parent_id: string | null;
-    priority: number;
-    completed: boolean;
-    data: { layoutMode: string };
-    createdAt: number;
-    modifiedAt: number;
-    completedAt: number | null;
-}
-
-/**
- * Workflowy API からノード一覧を取得
- */
-async function fetchWorkflowyNodes(
-    apiKey: string,
-    parentId: string,
-): Promise<WorkflowyNode[]> {
-    const url = `https://workflowy.com/api/v1/nodes?parent_id=${parentId}`;
-    const res = await fetch(url, {
-        headers: {Authorization: `Bearer ${apiKey}`},
-    });
-    if (!res.ok) {
-        throw new Error(`Workflowy API error: ${res.status} ${res.statusText}`);
-    }
-    const data: unknown = await res.json();
-
-    console.log("fetchWorkflowyNodes response data:", data);
-
-    // レスポンスは { nodes: [...] } 形式
-    if (data && typeof data === "object" && "nodes" in data && Array.isArray((data as { nodes: unknown }).nodes)) {
-        return (data as { nodes: WorkflowyNode[] }).nodes;
-    }
-    if (Array.isArray(data)) {
-        return data as WorkflowyNode[];
-    }
-    console.error("Unexpected Workflowy API response format:", JSON.stringify(data).slice(0, 500));
-    return [];
-}
-
-/**
- * ノードのテキストから <time> タグの日付文字列を抽出する
- * 例: '<time startYear="2026" startMonth="2" startDay="5">Thu, Feb 5, 2026</time>'
- *   → "2026-02-05"
- */
-function extractDateFromNode(name: string): string | null {
-    const match = name.match(
-        /<time\s+startYear="(\d+)"\s+startMonth="(\d+)"\s+startDay="(\d+)"/,
-    );
-    if (!match) return null;
-    const y = match[1];
-    const m = match[2].padStart(2, "0");
-    const d = match[3].padStart(2, "0");
-    return `${y}-${m}-${d}`;
-}
-
-/**
- * ノード一覧からテキストを再帰的に組み立てる
- */
-function collectNodeText(node: WorkflowyNode, depth = 0): string {
-    const lines: string[] = [];
-    // HTMLタグを除去してテキストだけ取得
-    const cleanName = node.name.replace(/<[^>]+>/g, "").trim();
-    if (cleanName) {
-        const indent = "  ".repeat(depth);
-        lines.push(`${indent}${cleanName}`);
-    }
-    if (node.note) {
-        const cleanNote = node.note.replace(/<[^>]+>/g, "").trim();
-        if (cleanNote) {
-            const indent = "  ".repeat(depth + 1);
-            lines.push(`${indent}${cleanNote}`);
-        }
-    }
-    return lines.join("\n");
-}
-
-/**
- * <mention> タグから hidelberq (id=3775965) のノードかどうか判定
- */
-function isHidelberqMention(name: string): boolean {
-    return name.includes('<mention id="3775965"');
-}
-
-/**
- * 昨日の日記を Workflowy から取得
- *
- * Workflowy の構造:
- * - 📕 日記 (NodeID=a2053d82...)
- *     - <time ...>日付</time>          ← 日付ノード (階層1)
- *         - <mention id="3775965">     ← hidelberq の mention ノード (階層2)
- *             - 〇〇があった            ← 日記の中身 (階層3)
- *             - XXがあった
- *
- * 手順:
- * 1. 日記ルートの子ノード一覧（日付ノード）を取得
- * 2. 昨日の日付のノードを見つける
- * 3. 日付ノードの子ノード（mention ノード）を取得
- * 4. hidelberq の mention ノードを見つける
- * 5. mention ノードの子ノード（日記の中身）を取得
- */
-async function fetchDiary(
-    apiKey: string,
-    targetDate: string,
-): Promise<string | null> {
-    const parentId = "a2053d82-7f8a-3b7c-92fc-b51321b4c275";
-
-    try {
-        // 階層1: 日付ノード一覧を取得
-        const dateNodes = await fetchWorkflowyNodes(apiKey, parentId);
-
-        // 昨日の日付のノードを探す
-        let targetNode: WorkflowyNode | null = null;
-        for (const node of dateNodes) {
-            const nodeDate = extractDateFromNode(node.name);
-            if (nodeDate === targetDate) {
-                targetNode = node;
-                break;
-            }
-        }
-
-        if (!targetNode) {
-            console.log(`No diary entry found for ${targetDate}`);
-            return null;
-        }
-
-        console.log(`Found diary node for ${targetDate}: ${targetNode.id}`);
-
-        // 階層2: 日付ノードの子ノード（mention ノード）を取得
-        const mentionNodes = await fetchWorkflowyNodes(apiKey, targetNode.id);
-
-        if (mentionNodes.length === 0) {
-            console.log(`Diary node for ${targetDate} has no children`);
-            return null;
-        }
-
-        // hidelberq の mention ノードを探す
-        let hidelberqNode: WorkflowyNode | null = null;
-        for (const node of mentionNodes) {
-            if (isHidelberqMention(node.name)) {
-                hidelberqNode = node;
-                break;
-            }
-        }
-
-        if (!hidelberqNode) {
-            console.log(`No hidelberq mention found for ${targetDate}`);
-            return null;
-        }
-
-        console.log(`Found hidelberq mention node: ${hidelberqNode.id}`);
-
-        // 階層3: mention ノードの子ノード（日記の中身）を取得
-        const diaryEntries = await fetchWorkflowyNodes(apiKey, hidelberqNode.id);
-
-        if (diaryEntries.length === 0) {
-            console.log(`hidelberq mention for ${targetDate} has no diary entries`);
-            return null;
-        }
-
-        const diaryText = diaryEntries
-            .map((child) => collectNodeText(child))
-            .join("\n");
-
-        if (diaryText.trim().length > 0) {
-            console.log(`Diary content for ${targetDate} (${diaryText.length} chars)`);
-            return diaryText.trim();
-        }
-
-        return null;
-    } catch (e) {
-        console.error("Failed to fetch diary from Workflowy:", e);
-        return null;
-    }
 }
 
 // --- Weather fallback ---
@@ -359,14 +180,9 @@ export async function generateHeroImage(env: Env): Promise<string | null> {
         `Generating hero image for today ${todayDate} based on yesterday ${yesterdayDate}`,
     );
 
-    // 1. Workflowy から昨日の日記を取得
-    let diaryContent: string | null = null;
+    // 1. WorkFlowz から昨日の日記を取得
+    const diaryContent = await fetchDiary(env, yesterdayDate);
     let source: "diary" | "weather" = "diary";
-
-    const workflowyApiKey = env.WORKFLOWY_API_KEY;
-    if (workflowyApiKey) {
-        diaryContent = await fetchDiary(workflowyApiKey, yesterdayDate);
-    }
 
     // 2. 日記がなければ天気にフォールバック
     let contentForPrompt: string;

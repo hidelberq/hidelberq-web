@@ -21,7 +21,7 @@ hidelberq.com の個人サイト。Cloudflare Workers にデプロイされた R
 - **ポートフォリオ**: スキル、タイムライン、NWU 関連コンテンツを含むトップページ
 - **AItter**: Google Gemini AI がニュースを読んでツイート風の投稿を生成する SNS タイムライン
 - **将棋**: 9x9 標準将棋とミニ将棋 (5x5) のオンライン・ローカル対戦
-- **ヒーロー画像**: Gemini AI が毎朝自動生成する日替わりヒーロー画像 (Workflowy 日記 or 天気ベース)
+- **ヒーロー画像**: Gemini AI が毎朝自動生成する日替わりヒーロー画像 (WorkFlowz 日記 or 天気ベース)
 - **空白除去**: AI 文字起こしの余計な空白・句読点を補正するツール
 - **ニューススクレイピング**: 定期的にニュースサイトをスクレイピングし、AItter の素材として活用
 
@@ -101,6 +101,7 @@ bun run typegen
 ├── workers/                        # Cloudflare Workers エントリー・Cron ジョブ
 │   ├── app.ts                     # メイン Worker: HTTP ハンドラー + Cron ディスパッチ
 │   ├── hero-image.ts              # 日替わりヒーロー画像生成 (Gemini AI)
+│   ├── workflowz.ts               # WorkFlowz から日記を取得 (ヒーロー画像・Hiphop トラック共通)
 │   ├── aitter-cron.ts            # AI ツイート生成 (Gemini AI)
 │   ├── news-scrape-cron.ts        # ニューススクレイピングスケジューラー
 │   └── scraper/                   # スクレイピングライブラリ (パーサー、サイト設定)
@@ -192,7 +193,11 @@ export async function loader({ context }: Route.LoaderArgs) {
 `wrangler secret` で管理。`wrangler types` では生成されないため `env.d.ts` で手動宣言:
 
 - `GEMINI_API_KEY`: Google Gemini API キー
-- `WORKFLOWY_API_KEY`: Workflowy API キー (日記アクセス用)
+- `WORKFLOWZ_ACCESS_CLIENT_ID` / `WORKFLOWZ_ACCESS_CLIENT_SECRET`: WorkFlowz (https://workflowz.nw-union.net/) を読むための Cloudflare Access サービストークン (日記アクセス用)
+- `WORKFLOWZ_DIARY_NODE_ID`: WorkFlowz の「📕 日記」ノードのフル UUID
+- `WORKFLOWZ_BASE_URL` (任意): 省略時は `https://workflowz.nw-union.net`
+
+日記の取得は `workers/workflowz.ts` に集約 (ヒーロー画像・Hiphop トラック・デバッグページが共有)。日記ノード直下から前日の日付ノード (`Thu, Dec 18, 2026` / `2026-12-18` 等) を探し、その下の `@hidelberq` の行の子孫を日記として使う。
 
 ## CI/CD
 

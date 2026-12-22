@@ -37,7 +37,7 @@ Cloudflare Workers 上で動作する React Router v7 の SSR アプリケーシ
 
 ### ヒーロー画像 — AI 日替わり画像生成
 
-毎朝 Cron で Gemini AI がヒーロー画像を自動生成し、Cloudflare R2 に保存してトップページに表示します。Workflowy の日記データや天気情報をソースにしています。
+毎朝 Cron で Gemini AI がヒーロー画像を自動生成し、Cloudflare R2 に保存してトップページに表示します。[WorkFlowz](https://workflowz.nw-union.net/) の日記データや天気情報をソースにしています。
 
 ### 積読管理 (tsundoku 2.0) — グループ読書管理アプリ
 

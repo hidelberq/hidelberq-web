@@ -2,6 +2,7 @@ import { GoogleGenAI } from "@google/genai";
 import { drizzle } from "drizzle-orm/d1";
 import { hiphopTracks } from "../app/db/schema";
 import { and, eq } from "drizzle-orm";
+import { fetchDiary } from "./workflowz";
 
 /**
  * 日本時間で「昨日」の日付を YYYY-MM-DD で返す
@@ -27,118 +28,6 @@ function getTodayJST(): string {
 	const m = String(today.getUTCMonth() + 1).padStart(2, "0");
 	const d = String(today.getUTCDate()).padStart(2, "0");
 	return `${y}-${m}-${d}`;
-}
-
-// --- Workflowy API (hero-image.ts と同じパターン) ---
-
-interface WorkflowyNode {
-	id: string;
-	name: string;
-	note: string | null;
-	parent_id: string | null;
-	priority: number;
-	completed: boolean;
-	data: { layoutMode: string };
-	createdAt: number;
-	modifiedAt: number;
-	completedAt: number | null;
-}
-
-async function fetchWorkflowyNodes(
-	apiKey: string,
-	parentId: string,
-): Promise<WorkflowyNode[]> {
-	const url = `https://workflowy.com/api/v1/nodes?parent_id=${parentId}`;
-	const res = await fetch(url, {
-		headers: { Authorization: `Bearer ${apiKey}` },
-	});
-	if (!res.ok) {
-		throw new Error(`Workflowy API error: ${res.status} ${res.statusText}`);
-	}
-	const data: unknown = await res.json();
-	if (
-		data &&
-		typeof data === "object" &&
-		"nodes" in data &&
-		Array.isArray((data as { nodes: unknown }).nodes)
-	) {
-		return (data as { nodes: WorkflowyNode[] }).nodes;
-	}
-	if (Array.isArray(data)) {
-		return data as WorkflowyNode[];
-	}
-	return [];
-}
-
-function extractDateFromNode(name: string): string | null {
-	const match = name.match(
-		/<time\s+startYear="(\d+)"\s+startMonth="(\d+)"\s+startDay="(\d+)"/,
-	);
-	if (!match) return null;
-	const y = match[1];
-	const m = match[2].padStart(2, "0");
-	const d = match[3].padStart(2, "0");
-	return `${y}-${m}-${d}`;
-}
-
-function collectNodeText(node: WorkflowyNode): string {
-	const lines: string[] = [];
-	const cleanName = node.name.replace(/<[^>]+>/g, "").trim();
-	if (cleanName) lines.push(cleanName);
-	if (node.note) {
-		const cleanNote = node.note.replace(/<[^>]+>/g, "").trim();
-		if (cleanNote) lines.push(cleanNote);
-	}
-	return lines.join("\n");
-}
-
-function isHidelberqMention(name: string): boolean {
-	return name.includes('<mention id="3775965"');
-}
-
-export async function fetchDiary(
-	apiKey: string,
-	targetDate: string,
-): Promise<string | null> {
-	const parentId = "a2053d82-7f8a-3b7c-92fc-b51321b4c275";
-	try {
-		const dateNodes = await fetchWorkflowyNodes(apiKey, parentId);
-		let targetNode: WorkflowyNode | null = null;
-		for (const node of dateNodes) {
-			const nodeDate = extractDateFromNode(node.name);
-			if (nodeDate === targetDate) {
-				targetNode = node;
-				break;
-			}
-		}
-		if (!targetNode) return null;
-
-		const mentionNodes = await fetchWorkflowyNodes(apiKey, targetNode.id);
-		if (mentionNodes.length === 0) return null;
-
-		let hidelberqNode: WorkflowyNode | null = null;
-		for (const node of mentionNodes) {
-			if (isHidelberqMention(node.name)) {
-				hidelberqNode = node;
-				break;
-			}
-		}
-		if (!hidelberqNode) return null;
-
-		const diaryEntries = await fetchWorkflowyNodes(
-			apiKey,
-			hidelberqNode.id,
-		);
-		if (diaryEntries.length === 0) return null;
-
-		const diaryText = diaryEntries
-			.map((child) => collectNodeText(child))
-			.join("\n");
-		return diaryText.trim().length > 0 ? diaryText.trim() : null;
-	} catch (e) {
-		console.error("Failed to fetch diary from Workflowy:", e);
-		return null;
-	}
 }
 
 // --- 天気フォールバック ---
@@ -412,14 +301,9 @@ export async function generateHiphopTrack(
 		`Generating hiphop track for today ${todayDate} based on yesterday ${yesterdayDate}`,
 	);
 
-	// 1. Workflowy から昨日の日記を取得
-	let diaryContent: string | null = null;
+	// 1. WorkFlowz から昨日の日記を取得
+	const diaryContent = await fetchDiary(env, yesterdayDate);
 	let source: "diary" | "weather" = "diary";
-
-	const workflowyApiKey = env.WORKFLOWY_API_KEY;
-	if (workflowyApiKey) {
-		diaryContent = await fetchDiary(workflowyApiKey, yesterdayDate);
-	}
 
 	// 2. 日記がなければ天気にフォールバック
 	let contentForPrompt: string;
