@@ -73,8 +73,13 @@ async function fetchYesterdayWeather(
 // --- Suno API (sunoapi.org) ---
 
 const SUNO_API_BASE = "https://api.sunoapi.org/api/v1";
-// V4 は非推奨だが後方互換のため受け付けられている。変更すると曲調や消費クレジットが変わるので据え置く
-const SUNO_MODEL = "V4";
+// V4〜V5_5 は非推奨 (docs.sunoapi.org の generate-music)。V6 系のうち最新の V6_1 を使う
+const SUNO_MODEL = "V6_1";
+// V6 系は duration (10〜360 秒) を指定でき、省略時の既定は 20 秒とされているので明示する
+const SUNO_DURATION_SECONDS = 180;
+// V6 系の style は 1000 文字まで、title は 80 文字まで
+const SUNO_STYLE_MAX = 1000;
+const SUNO_TITLE_MAX = 80;
 
 interface SunoApiResponse<T> {
 	code: number;
@@ -172,6 +177,24 @@ export async function getSunoCredits(apiKey: string): Promise<number> {
 }
 
 /**
+ * 残りクレジットを取得する。失敗しても生成は止めない (消費量の記録に使うだけ)
+ */
+async function tryGetSunoCredits(apiKey: string): Promise<number | null> {
+	try {
+		return await getSunoCredits(apiKey);
+	} catch (e) {
+		console.error("Failed to get Suno credits:", e);
+		return null;
+	}
+}
+
+/** 生成前後の残りクレジットから消費量の説明を作る */
+function describeCreditUsage(before: number | null, after: number | null): string | null {
+	if (before === null || after === null) return null;
+	return `消費 ${before - after} クレジット (残り ${after})`;
+}
+
+/**
  * Suno API でインストゥルメンタルトラックを生成
  */
 async function generateSunoTrack(
@@ -188,10 +211,10 @@ async function generateSunoTrack(
 		body: JSON.stringify({
 			customMode: true,
 			instrumental: true,
-			// V4 の style は 200 文字まで、title は 80 文字まで
-			style: style.slice(0, 200),
-			title: title.slice(0, 80),
+			style: style.slice(0, SUNO_STYLE_MAX),
+			title: title.slice(0, SUNO_TITLE_MAX),
 			model: SUNO_MODEL,
+			duration: SUNO_DURATION_SECONDS,
 			callBackUrl: "https://hidelberq.com/api/suno-callback",
 		}),
 	});
@@ -355,7 +378,7 @@ async function buildTrackPrompt(
 		console.error("Failed to parse Gemini response as JSON:", e);
 	}
 
-	// ジャンル・BPM を先頭に置き、作者の指定 → 楽器 → 気分の順に詰める (200 文字を超えたら後ろから落ちる)
+	// ジャンル・BPM を先頭に置き、作者の指定 → 楽器 → 気分の順に詰める (長くなりすぎたら後ろから落ちる)
 	const style = composeStyle([
 		selection.preset.genre,
 		`${selection.bpm}bpm`,
@@ -458,7 +481,8 @@ export async function generateHiphopTrack(
 	);
 	console.log(`Track style: ${style}, title: ${title}`);
 
-	// 4. Suno API でトラック生成
+	// 4. Suno API でトラック生成 (前後の残りクレジットで 1 曲あたりの消費を記録する)
+	const creditsBefore = await tryGetSunoCredits(sunoApiKey);
 	const taskId = await generateSunoTrack(sunoApiKey, style, title);
 	console.log(`Suno task created: ${taskId}`);
 
@@ -467,6 +491,15 @@ export async function generateHiphopTrack(
 	console.log(
 		`Track generated: ${track.title} (${track.duration}s) - ${track.audioUrl}`,
 	);
+	const creditsAfter = await tryGetSunoCredits(sunoApiKey);
+	const creditUsage = describeCreditUsage(creditsBefore, creditsAfter);
+	if (creditUsage) console.log(`Suno credits: ${creditUsage}`);
+	const promptRecord = JSON.stringify({
+		...(JSON.parse(prompt) as Record<string, unknown>),
+		model: SUNO_MODEL,
+		creditsBefore,
+		creditsAfter,
+	});
 
 	// 6. 音声ファイルをダウンロードしてR2に保存
 	const audioData = await downloadAudio(track.audioUrl);
@@ -494,7 +527,7 @@ export async function generateHiphopTrack(
 				r2Key,
 				backupUrl: track.audioUrl,
 				title: track.title || title,
-				prompt,
+				prompt: promptRecord,
 				style,
 				duration: Math.round(track.duration),
 				diaryContent: diaryContent ?? null,
@@ -509,7 +542,7 @@ export async function generateHiphopTrack(
 			r2Key,
 			backupUrl: track.audioUrl,
 			title: track.title || title,
-			prompt,
+			prompt: promptRecord,
 			style,
 			duration: Math.round(track.duration),
 			diaryContent: diaryContent ?? null,
@@ -521,7 +554,8 @@ export async function generateHiphopTrack(
 	console.log(`Hiphop track generation completed for ${todayDate}`);
 	const sourceLabel = source === "diary" ? "日記" : "天気";
 	const presetLabel = `${selection.preset.label}${selection.presetFromDirective ? "・日記で指定" : ""}`;
-	return `Hiphopトラックを生成 (${sourceLabel}ベース: ${todayDate}, ${presetLabel}) - ${track.title || title}`;
+	const creditLabel = creditUsage ? `, ${creditUsage}` : "";
+	return `Hiphopトラックを生成 (${sourceLabel}ベース: ${todayDate}, ${presetLabel}${creditLabel}) - ${track.title || title}`;
 }
 
 /**
@@ -549,6 +583,7 @@ export async function generateHiphopTrackWithPrompt(
 	console.log(`Style: ${customStyle}, Title: ${customTitle}`);
 
 	// Suno API でトラック生成
+	const creditsBefore = await tryGetSunoCredits(sunoApiKey);
 	const taskId = await generateSunoTrack(sunoApiKey, customStyle, customTitle);
 	console.log(`Suno task created: ${taskId}`);
 
@@ -557,6 +592,8 @@ export async function generateHiphopTrackWithPrompt(
 	console.log(
 		`Track generated: ${track.title} (${track.duration}s) - ${track.audioUrl}`,
 	);
+	const creditsAfter = await tryGetSunoCredits(sunoApiKey);
+	const creditUsage = describeCreditUsage(creditsBefore, creditsAfter);
 
 	// 音声ファイルをダウンロードしてR2に保存
 	const audioData = await downloadAudio(track.audioUrl);
@@ -576,7 +613,13 @@ export async function generateHiphopTrackWithPrompt(
 		.where(and(eq(hiphopTracks.date, targetDate), eq(hiphopTracks.type, "instrumental")))
 		.limit(1);
 
-	const prompt = JSON.stringify({ style: customStyle, title: customTitle });
+	const prompt = JSON.stringify({
+		style: customStyle,
+		title: customTitle,
+		model: SUNO_MODEL,
+		creditsBefore,
+		creditsAfter,
+	});
 
 	if (existing.length > 0) {
 		await db
@@ -609,5 +652,6 @@ export async function generateHiphopTrackWithPrompt(
 		});
 	}
 
-	return `${targetDate} のトラックをカスタム生成しました - ${customTitle}`;
+	const creditLabel = creditUsage ? ` (${creditUsage})` : "";
+	return `${targetDate} のトラックをカスタム生成しました${creditLabel} - ${customTitle}`;
 }

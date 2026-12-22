@@ -356,7 +356,7 @@ export function selectBeat(
 
 /**
  * カンマ区切りのタグを重複なくつなげ、上限文字数に収める (前にあるものほど優先)。
- * Suno V4 の style は 200 文字まで。
+ * Suno の style は V6 系で 1000 文字まで受け付けるが、要素が多すぎると曲がぼやけるので既定は 200 文字に抑える。
  */
 export function composeStyle(parts: Array<string | null | undefined>, maxLength = 200): string {
 	const seen = new Set<string>();
