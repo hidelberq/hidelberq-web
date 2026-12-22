@@ -5,7 +5,7 @@ import { newsCache, heroImages, scrapedArticles, tweets, scrapeSites, activityLo
 import { and, desc, eq, sql } from "drizzle-orm";
 import { GoogleGenAI } from "@google/genai";
 import { generateHeroImage, regenerateHeroImageWithPrompt } from "../../workers/hero-image";
-import { generateHiphopTrack, generateHiphopTrackWithPrompt } from "../../workers/hiphop-cron";
+import { generateHiphopTrack, generateHiphopTrackWithPrompt, getSunoCredits } from "../../workers/hiphop-cron";
 import { fetchDiaryFromWorkflowz, isWorkflowzConfigured } from "../../workers/workflowz";
 import { forceGenerateAitterTweets } from "../../workers/aitter-cron";
 import { scrapeAllSites, scrapeUrl } from "../../workers/scraper/run";
@@ -392,6 +392,26 @@ export async function action({ request, context }: Route.ActionArgs) {
 			console.error("Hiphop track generation error:", e);
 			return {
 				error: `Hiphopトラック生成エラー: ${e instanceof Error ? e.message : String(e)}`,
+			};
+		}
+	}
+
+	// --- Suno API 残りクレジット確認 ---
+	if (intent === "check-suno-credits") {
+		const apiKey = context.cloudflare.env.SUNO_API_KEY;
+		if (!apiKey) {
+			return { error: "SUNO_API_KEY が設定されていません" };
+		}
+		try {
+			const credits = await getSunoCredits(apiKey);
+			return {
+				ok: true,
+				intent: "music",
+				message: `Suno API の残りクレジット: ${credits}`,
+			};
+		} catch (e) {
+			return {
+				error: `クレジット確認エラー: ${e instanceof Error ? e.message : String(e)}`,
 			};
 		}
 	}
