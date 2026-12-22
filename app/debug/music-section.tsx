@@ -622,6 +622,15 @@ function TakeList({ takes, activeR2Key }: { takes: TakeEntry[]; activeR2Key: str
 								src={`/daily-track/audio/${take.date}/${take.type}?take=${take.id}`}
 								className="mt-1 h-8 w-full"
 							/>
+							<div className="mt-1 flex items-center justify-between gap-2">
+								<span className="text-[10px] text-gray-600 truncate">{take.r2Key.split("/").pop()}</span>
+								<a
+									href={`/daily-track/audio/${take.date}/${take.type}?take=${take.id}&download=1`}
+									className="shrink-0 text-gray-500 hover:text-pink-400"
+								>
+									ダウンロード
+								</a>
+							</div>
 							{take.style && <p className="mt-1 text-gray-600 truncate">Style: {take.style}</p>}
 							{take.createdAt && (
 								<p className="text-[10px] text-gray-700">
