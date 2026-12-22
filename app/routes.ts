@@ -7,6 +7,8 @@ export default [
 	route("hero-image/:date", "routes/hero-image.ts"),
 	route("daily-track", "routes/daily-track.tsx"),
 	route("daily-track/audio/:date/:type", "routes/daily-track-audio.ts"),
+	route("daily-track/:date", "routes/daily-track.detail.tsx"),
+	route("daily-track/:date/embed", "routes/daily-track-embed.ts"),
 	route("api/suno-callback", "routes/api.suno-callback.ts"),
 	route("book-photo/*", "routes/book-photo.ts"),
 	route("whitespace-remover", "routes/whitespace-remover.tsx"),

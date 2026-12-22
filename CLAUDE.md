@@ -147,6 +147,10 @@ export async function loader({ context }: Route.LoaderArgs) {
 /aitter                        → aitter.tsx (AI タイムライン)
 /debug                         → debug.tsx (デバッグページ、noindex)
 /hero-image/:date              → hero-image.ts (R2 からヒーロー画像を返す loader)
+/daily-track                   → daily-track.tsx (Hiphop トラック一覧)
+/daily-track/:date             → daily-track.detail.tsx (曲の詳細ページ。共有用の OGP / X player カード付き)
+/daily-track/:date/embed       → daily-track-embed.ts (iframe 用の小さなプレーヤー、HTML を直接返す)
+/daily-track/audio/:date/:type → daily-track-audio.ts (音声ファイル。?download=1 でダウンロード)
 /whitespace-remover            → whitespace-remover.tsx (空白除去ツール)
 /shogi                         → shogi.tsx (将棋トップ)
 /shogi/local                   → shogi.local.tsx (ローカル対戦 9x9)
@@ -200,6 +204,8 @@ export async function loader({ context }: Route.LoaderArgs) {
 - `WORKFLOWZ_BASE_URL` (任意): 省略時は `https://workflowz.nw-union.net`
 
 Hiphop トラックの曲調は `app/hiphop/beat-styles.ts` の候補 (Hiphop のサブジャンル・BPM・楽器) からランダムに選ぶ。日記の行頭に `#beat トラップ 140bpm タイトル:〇〇` のように書くと曲調を指定でき、`#beat` 行は日記本文から外してプロンプトや公開ページに混ぜない (書き方は /debug の Hiphop タブに説明あり)。
+
+Daily Hiphop Track の公開ページ (一覧・詳細・埋め込み・OGP) には日記の中身 (`diaryContent`) やプロンプトを出さない。loader で列を選んで読み出し、クライアントに送らない。
 
 日記の取得は `workers/workflowz.ts` に集約 (ヒーロー画像・Hiphop トラック・デバッグページが共有)。日記ノード直下から前日の日付ノード (`Thu, Dec 18, 2026` / `2026-12-18` 等) を探し、その下の `@hidelberq` の行の子孫を日記として使う。
 
