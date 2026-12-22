@@ -1,8 +1,9 @@
 import { type GenerateContentResponse, GoogleGenAI } from "@google/genai";
 import { drizzle } from "drizzle-orm/d1";
-import { hiphopTracks } from "../app/db/schema";
+import { hiphopTrackTakes, hiphopTracks } from "../app/db/schema";
 import { and, desc, eq, ne } from "drizzle-orm";
 import { fetchDiary } from "./workflowz";
+import { activateTake, archiveActiveTrack, storeTake } from "./hiphop-takes";
 import {
 	type BeatDirective,
 	type BeatSelection,
@@ -95,6 +96,8 @@ interface SunoTrackData {
 	audioUrl: string;
 	title: string;
 	duration: number;
+	/** Suno が返すスタイル (tags) */
+	tags: string;
 }
 
 /**
@@ -109,6 +112,7 @@ interface RawSunoTrack {
 	sourceAudioUrl?: string;
 	source_audio_url?: string;
 	title?: string;
+	tags?: string;
 	duration?: number | string;
 }
 
@@ -157,6 +161,7 @@ function normalizeSunoTrack(raw: RawSunoTrack): SunoTrackData | null {
 		audioUrl,
 		title: raw.title ?? "",
 		duration: Number.isFinite(duration) ? duration : 0,
+		tags: raw.tags ?? "",
 	};
 }
 
@@ -237,13 +242,52 @@ async function generateSunoTrack(
 }
 
 /**
- * Suno API のタスクステータスをポーリング
+ * Suno API のタスクの状態を 1 回取得する。失敗ステータスなら例外、HTTP エラーなら null
+ */
+async function fetchSunoRecord(
+	apiKey: string,
+	taskId: string,
+): Promise<{ status: string; tracks: SunoTrackData[] } | null> {
+	const response = await fetch(
+		`${SUNO_API_BASE}/generate/record-info?taskId=${encodeURIComponent(taskId)}`,
+		{
+			headers: {
+				Authorization: `Bearer ${apiKey}`,
+			},
+		},
+	);
+
+	if (!response.ok) {
+		console.log(`record-info response not ok: ${response.status}`);
+		return null;
+	}
+
+	const result = (await response.json()) as SunoApiResponse<SunoRecordInfo | null>;
+	if (result.code !== 200 || !result.data) {
+		throw new Error(describeSunoError(result.code, result.msg));
+	}
+
+	const { status } = result.data;
+	if (SUNO_FAILED_STATUSES.has(status)) {
+		const detail = result.data.errorMessage || result.msg;
+		throw new Error(`Suno API task failed (${status}): ${detail}`);
+	}
+
+	const tracks = (result.data.response?.sunoData ?? [])
+		.map(normalizeSunoTrack)
+		.filter((t): t is SunoTrackData => t !== null);
+	return { status, tracks };
+}
+
+/**
+ * Suno API のタスクステータスをポーリングし、できたトラックをすべて返す
+ * (Suno は 1 回の生成で 2 曲ほど返すので、2 曲目以降も候補として保存する)
  */
 async function pollSunoTask(
 	apiKey: string,
 	taskId: string,
 	maxWaitMs = 300000, // 最大5分
-): Promise<SunoTrackData> {
+): Promise<SunoTrackData[]> {
 	const startTime = Date.now();
 	const pollInterval = 10000; // 10秒間隔
 	let lastStatus = "unknown";
@@ -251,45 +295,21 @@ async function pollSunoTask(
 	while (Date.now() - startTime < maxWaitMs) {
 		await new Promise((resolve) => setTimeout(resolve, pollInterval));
 
-		const response = await fetch(
-			`${SUNO_API_BASE}/generate/record-info?taskId=${encodeURIComponent(taskId)}`,
-			{
-				headers: {
-					Authorization: `Bearer ${apiKey}`,
-				},
-			},
-		);
-
-		if (!response.ok) {
-			console.log(`Polling response not ok: ${response.status}, retrying...`);
+		const record = await fetchSunoRecord(apiKey, taskId);
+		if (!record) {
+			console.log("Polling response not ok, retrying...");
 			continue;
 		}
+		lastStatus = record.status;
 
-		const result = (await response.json()) as SunoApiResponse<SunoRecordInfo | null>;
-		if (result.code !== 200 || !result.data) {
-			throw new Error(describeSunoError(result.code, result.msg));
-		}
-
-		const { status } = result.data;
-		lastStatus = status;
-
-		if (SUNO_FAILED_STATUSES.has(status)) {
-			const detail = result.data.errorMessage || result.msg;
-			throw new Error(`Suno API task failed (${status}): ${detail}`);
-		}
-
-		const tracks = (result.data.response?.sunoData ?? [])
-			.map(normalizeSunoTrack)
-			.filter((t): t is SunoTrackData => t !== null);
-
-		if (status === "SUCCESS") {
-			if (tracks.length > 0) {
-				return tracks[0]; // 最初のトラックを使用
+		if (record.status === "SUCCESS") {
+			if (record.tracks.length > 0) {
+				return record.tracks;
 			}
 			throw new Error("Suno API returned SUCCESS but no track with audio URL");
 		}
 
-		console.log(`Suno task ${taskId} status: ${status}, waiting...`);
+		console.log(`Suno task ${taskId} status: ${record.status}, waiting...`);
 	}
 
 	throw new Error(
@@ -419,6 +439,46 @@ async function findPreviousPresetId(
 	return findPresetByStyle(rows[0]?.style)?.id ?? null;
 }
 
+/**
+ * 生成できた曲をすべてテイクとして保存し、1 曲目をその日に使う曲にする。
+ * 前の曲はテイクとして残るので、生成し直しても消えない。
+ */
+async function saveGeneratedTracks(
+	env: Env,
+	db: ReturnType<typeof drizzle>,
+	date: string,
+	tracks: SunoTrackData[],
+	meta: {
+		title: string;
+		prompt: string;
+		style: string;
+		diaryContent: string | null;
+		source: string;
+		sunoTaskId: string;
+	},
+): Promise<void> {
+	await archiveActiveTrack(db, date);
+	for (const [index, track] of tracks.entries()) {
+		const audio = await downloadAudio(track.audioUrl);
+		const take = await storeTake(env, db, {
+			date,
+			audio,
+			backupUrl: track.audioUrl,
+			title: track.title || meta.title,
+			prompt: meta.prompt,
+			style: meta.style,
+			duration: Math.round(track.duration),
+			diaryContent: meta.diaryContent,
+			source: meta.source,
+			sunoTaskId: meta.sunoTaskId,
+			sunoAudioId: track.id || null,
+		});
+		if (index === 0) {
+			await activateTake(db, take);
+		}
+	}
+}
+
 // --- メイン ---
 
 export async function generateHiphopTrack(
@@ -490,10 +550,11 @@ export async function generateHiphopTrack(
 	const taskId = await generateSunoTrack(sunoApiKey, style, title, selection.durationSeconds);
 	console.log(`Suno task created: ${taskId}`);
 
-	// 5. ポーリングで完了を待つ
-	const track = await pollSunoTask(sunoApiKey, taskId);
+	// 5. ポーリングで完了を待つ (Suno は 1 回で 2 曲ほど返す)
+	const tracks = await pollSunoTask(sunoApiKey, taskId);
+	const track = tracks[0];
 	console.log(
-		`Track generated: ${track.title} (${track.duration}s) - ${track.audioUrl}`,
+		`Generated ${tracks.length} track(s): ${track.title} (${track.duration}s) - ${track.audioUrl}`,
 	);
 	const creditsAfter = await tryGetSunoCredits(sunoApiKey);
 	const creditUsage = describeCreditUsage(creditsBefore, creditsAfter);
@@ -505,61 +566,22 @@ export async function generateHiphopTrack(
 		creditsAfter,
 	});
 
-	// 6. 音声ファイルをダウンロードしてR2に保存
-	const audioData = await downloadAudio(track.audioUrl);
-	const r2Key = `hiphop/${todayDate}/instrumental.mp3`;
-
-	await env.MUSIC_BUCKET.put(r2Key, audioData, {
-		httpMetadata: {
-			contentType: "audio/mpeg",
-			cacheControl: "public, max-age=86400",
-		},
+	// 6. すべての曲をテイクとして R2・DB に保存し、1 曲目をその日の曲にする (前の曲は残る)
+	await saveGeneratedTracks(env, db, todayDate, tracks, {
+		title,
+		prompt: promptRecord,
+		style,
+		diaryContent: diaryContent ?? null,
+		source,
+		sunoTaskId: taskId,
 	});
-	console.log(`Saved to R2: ${r2Key}`);
-
-	// 7. DB に記録（既存レコードがあれば上書き）
-	const existing = await db
-		.select()
-		.from(hiphopTracks)
-		.where(and(eq(hiphopTracks.date, todayDate), eq(hiphopTracks.type, "instrumental")))
-		.limit(1);
-
-	if (existing.length > 0) {
-		await db
-			.update(hiphopTracks)
-			.set({
-				r2Key,
-				backupUrl: track.audioUrl,
-				title: track.title || title,
-				prompt: promptRecord,
-				style,
-				duration: Math.round(track.duration),
-				diaryContent: diaryContent ?? null,
-				source,
-				sunoTaskId: taskId,
-			})
-			.where(and(eq(hiphopTracks.date, todayDate), eq(hiphopTracks.type, "instrumental")));
-	} else {
-		await db.insert(hiphopTracks).values({
-			date: todayDate,
-			type: "instrumental",
-			r2Key,
-			backupUrl: track.audioUrl,
-			title: track.title || title,
-			prompt: promptRecord,
-			style,
-			duration: Math.round(track.duration),
-			diaryContent: diaryContent ?? null,
-			source,
-			sunoTaskId: taskId,
-		});
-	}
 
 	console.log(`Hiphop track generation completed for ${todayDate}`);
 	const sourceLabel = source === "diary" ? "日記" : "天気";
 	const presetLabel = `${selection.preset.label}${selection.presetFromDirective ? "・日記で指定" : ""}`;
 	const creditLabel = creditUsage ? `, ${creditUsage}` : "";
-	return `Hiphopトラックを生成 (${sourceLabel}ベース: ${todayDate}, ${presetLabel}${creditLabel}) - ${track.title || title}`;
+	const takeLabel = tracks.length > 1 ? `, 候補 ${tracks.length} 曲` : "";
+	return `Hiphopトラックを生成 (${sourceLabel}ベース: ${todayDate}, ${presetLabel}${creditLabel}${takeLabel}) - ${track.title || title}`;
 }
 
 /**
@@ -593,26 +615,13 @@ export async function generateHiphopTrackWithPrompt(
 	console.log(`Suno task created: ${taskId}`);
 
 	// ポーリングで完了を待つ
-	const track = await pollSunoTask(sunoApiKey, taskId);
-	console.log(
-		`Track generated: ${track.title} (${track.duration}s) - ${track.audioUrl}`,
-	);
+	const tracks = await pollSunoTask(sunoApiKey, taskId);
+	console.log(`Generated ${tracks.length} track(s) for ${targetDate}`);
 	const creditsAfter = await tryGetSunoCredits(sunoApiKey);
 	const creditUsage = describeCreditUsage(creditsBefore, creditsAfter);
 
-	// 音声ファイルをダウンロードしてR2に保存
-	const audioData = await downloadAudio(track.audioUrl);
-	const r2Key = `hiphop/${targetDate}/instrumental.mp3`;
-
-	await env.MUSIC_BUCKET.put(r2Key, audioData, {
-		httpMetadata: {
-			contentType: "audio/mpeg",
-			cacheControl: "public, max-age=86400",
-		},
-	});
-
-	// DB に記録（既存レコードがあれば上書き）
-	const existing = await db
+	// 日記が渡されなければ、いまの曲の日記・ソースを引き継ぐ
+	const [existing] = await db
 		.select()
 		.from(hiphopTracks)
 		.where(and(eq(hiphopTracks.date, targetDate), eq(hiphopTracks.type, "instrumental")))
@@ -627,37 +636,83 @@ export async function generateHiphopTrackWithPrompt(
 		creditsAfter,
 	});
 
-	if (existing.length > 0) {
-		await db
-			.update(hiphopTracks)
-			.set({
-				r2Key,
-				backupUrl: track.audioUrl,
-				title: customTitle,
-				prompt,
-				style: customStyle,
-				duration: Math.round(track.duration),
-				diaryContent: diaryContent ?? existing[0].diaryContent ?? null,
-				source: diaryContent ? "diary" : existing[0].source,
-				sunoTaskId: taskId,
-			})
-			.where(and(eq(hiphopTracks.date, targetDate), eq(hiphopTracks.type, "instrumental")));
-	} else {
-		await db.insert(hiphopTracks).values({
-			date: targetDate,
-			type: "instrumental",
-			r2Key,
-			backupUrl: track.audioUrl,
-			title: customTitle,
-			prompt,
-			style: customStyle,
-			duration: Math.round(track.duration),
-			diaryContent: diaryContent ?? null,
-			source: diaryContent ? "diary" : "manual",
-			sunoTaskId: taskId,
-		});
-	}
+	// すべての曲をテイクとして保存し、1 曲目をその日の曲にする (前の曲は残る)
+	await saveGeneratedTracks(env, db, targetDate, tracks, {
+		title: customTitle,
+		prompt,
+		style: customStyle,
+		diaryContent: diaryContent ?? existing?.diaryContent ?? null,
+		source: diaryContent ? "diary" : (existing?.source ?? "manual"),
+		sunoTaskId: taskId,
+	});
 
 	const creditLabel = creditUsage ? ` (${creditUsage})` : "";
 	return `${targetDate} のトラックをカスタム生成しました${creditLabel} - ${customTitle}`;
+}
+
+/**
+ * 過去の Suno タスクの曲を取り込み、テイクとして保存する (デバッグ用)。
+ * 使う曲は切り替えない。Suno 側のファイルは生成から 14 日ほどで消える。
+ */
+export async function importSunoTaskTakes(
+	env: Env,
+	targetDate: string,
+	taskId: string,
+): Promise<string> {
+	const sunoApiKey = env.SUNO_API_KEY;
+	if (!sunoApiKey) {
+		throw new Error("SUNO_API_KEY is not set");
+	}
+	const db = drizzle(env.DB);
+
+	const record = await fetchSunoRecord(sunoApiKey, taskId);
+	if (!record) {
+		throw new Error("Suno API の record-info を取得できませんでした");
+	}
+	if (record.status !== "SUCCESS" || record.tracks.length === 0) {
+		throw new Error(`Suno タスクに取り込める曲がありません (status: ${record.status})`);
+	}
+
+	// 同じ曲をもう取り込んでいたら飛ばす
+	const already = new Set(
+		(
+			await db
+				.select({ sunoAudioId: hiphopTrackTakes.sunoAudioId })
+				.from(hiphopTrackTakes)
+				.where(eq(hiphopTrackTakes.sunoTaskId, taskId))
+		).map((t) => t.sunoAudioId),
+	);
+
+	// 日記・ソースは、その日のいまの曲から引き継ぐ
+	const [active] = await db
+		.select()
+		.from(hiphopTracks)
+		.where(and(eq(hiphopTracks.date, targetDate), eq(hiphopTracks.type, "instrumental")))
+		.limit(1);
+	await archiveActiveTrack(db, targetDate);
+
+	const imported: string[] = [];
+	for (const track of record.tracks) {
+		if (track.id && already.has(track.id)) continue;
+		const audio = await downloadAudio(track.audioUrl);
+		const take = await storeTake(env, db, {
+			date: targetDate,
+			audio,
+			backupUrl: track.audioUrl,
+			title: track.title || null,
+			prompt: JSON.stringify({ importedFromSunoTask: taskId }),
+			style: track.tags || null,
+			duration: Math.round(track.duration),
+			diaryContent: active?.diaryContent ?? null,
+			source: active?.source ?? "manual",
+			sunoTaskId: taskId,
+			sunoAudioId: track.id || null,
+		});
+		imported.push(take.title ?? `#${take.id}`);
+	}
+
+	if (imported.length === 0) {
+		return `${targetDate}: このタスクの曲はすでに取り込み済みです`;
+	}
+	return `${targetDate} に ${imported.length} 曲をテイクとして取り込みました (${imported.join(", ")})。「これを使う」で切り替えられます`;
 }

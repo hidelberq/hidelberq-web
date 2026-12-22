@@ -5,7 +5,8 @@ import { newsCache, heroImages, scrapedArticles, tweets, scrapeSites, activityLo
 import { and, desc, eq, sql } from "drizzle-orm";
 import { GoogleGenAI } from "@google/genai";
 import { generateHeroImage, regenerateHeroImageWithPrompt } from "../../workers/hero-image";
-import { generateHiphopTrack, generateHiphopTrackWithPrompt, getSunoCredits } from "../../workers/hiphop-cron";
+import { generateHiphopTrack, generateHiphopTrackWithPrompt, getSunoCredits, importSunoTaskTakes } from "../../workers/hiphop-cron";
+import { isTakeFile, listTakes, selectTake } from "../../workers/hiphop-takes";
 import { fetchDiaryFromWorkflowz, isWorkflowzConfigured } from "../../workers/workflowz";
 import { forceGenerateAitterTweets } from "../../workers/aitter-cron";
 import { scrapeAllSites, scrapeUrl } from "../../workers/scraper/run";
@@ -150,6 +151,8 @@ export async function loader({ context }: Route.LoaderArgs) {
 	const [trackCount] = await db
 		.select({ count: sql<number>`count(*)` })
 		.from(hiphopTracks);
+	// 表示中の日付のテイク (生成し直した前の曲や 2 曲目の候補)
+	const trackTakes = await listTakes(db, [...new Set(trackEntries.map((t) => t.date))]);
 
 	// YouTube動画関連
 	const videoEntries = await db
@@ -196,6 +199,18 @@ export async function loader({ context }: Route.LoaderArgs) {
 				prompt: t.prompt,
 				diaryContent: t.diaryContent,
 				sunoTaskId: t.sunoTaskId,
+				r2Key: t.r2Key,
+			})),
+			takes: trackTakes.map((t) => ({
+				id: t.id,
+				date: t.date,
+				type: t.type,
+				title: t.title,
+				style: t.style,
+				duration: t.duration,
+				r2Key: t.r2Key,
+				sunoTaskId: t.sunoTaskId,
+				createdAt: t.createdAt ? t.createdAt.toISOString() : null,
 			})),
 			count: trackCount?.count ?? 0,
 		},
@@ -579,6 +594,40 @@ export async function action({ request, context }: Route.ActionArgs) {
 		return { ok: true, intent: "music", message: "タイトルを更新しました" };
 	}
 
+	// --- Hiphopトラックのテイクを切り替え ---
+	if (intent === "select-hiphop-take") {
+		const takeId = Number(formData.get("takeId"));
+		if (!takeId) return { error: "テイクIDが不正です" };
+		try {
+			const take = await selectTake(context.cloudflare.env, takeId);
+			return {
+				ok: true,
+				intent: "music",
+				message: `${take.date} の曲を「${take.title ?? `テイク #${take.id}`}」に切り替えました`,
+			};
+		} catch (e) {
+			return { error: `テイク切り替えエラー: ${e instanceof Error ? e.message : String(e)}` };
+		}
+	}
+
+	// --- 過去の Suno タスクの曲をテイクとして取り込む ---
+	if (intent === "import-suno-task") {
+		const date = formData.get("date") as string;
+		const taskId = ((formData.get("taskId") as string) ?? "").trim();
+		if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+			return { error: "日付のフォーマットが不正です (YYYY-MM-DD)" };
+		}
+		if (!/^[A-Za-z0-9_-]{6,100}$/.test(taskId)) {
+			return { error: "Suno のタスク ID が不正です" };
+		}
+		try {
+			const message = await importSunoTaskTakes(context.cloudflare.env, date, taskId);
+			return { ok: true, intent: "music", message };
+		} catch (e) {
+			return { error: `取り込みエラー: ${e instanceof Error ? e.message : String(e)}` };
+		}
+	}
+
 	// --- Hiphopトラック削除 ---
 	if (intent === "delete-hiphop-track") {
 		const id = Number(formData.get("id"));
@@ -587,17 +636,26 @@ export async function action({ request, context }: Route.ActionArgs) {
 		if (!id) return { error: "IDが不正です" };
 
 		const db = drizzle(context.cloudflare.env.DB);
-		// R2から音声ファイルを削除
+		// R2から音声ファイルを削除 (テイクとして残している曲のファイルは消さない)
 		if (date && type) {
-			try {
-				await context.cloudflare.env.MUSIC_BUCKET.delete(`hiphop/${date}/${type}.mp3`);
-				await context.cloudflare.env.MUSIC_BUCKET.delete(`hiphop/${date}/${type}.m4a`);
-			} catch {
-				// R2削除エラーは無視
+			for (const key of [`hiphop/${date}/${type}.mp3`, `hiphop/${date}/${type}.m4a`]) {
+				try {
+					if (!(await isTakeFile(db, key))) {
+						await context.cloudflare.env.MUSIC_BUCKET.delete(key);
+					}
+				} catch {
+					// R2削除エラーは無視
+				}
 			}
 		}
 		await db.delete(hiphopTracks).where(eq(hiphopTracks.id, id));
-		return { ok: true, intent: "music", message: "トラックを削除しました" };
+		return {
+			ok: true,
+			intent: "music",
+			message: type === "instrumental"
+				? "その日の曲の設定を削除しました（テイクは残っているので「これを使う」で戻せます）"
+				: "トラックを削除しました",
+		};
 	}
 
 	if (intent === "regenerate-hero") {
@@ -892,6 +950,7 @@ export default function Debug({ loaderData }: Route.ComponentProps) {
 				{activeTab === "music" && (
 					<MusicSection
 						trackEntries={loaderData.trackData.entries}
+						trackTakes={loaderData.trackData.takes}
 						trackCount={loaderData.trackData.count}
 					/>
 				)}
