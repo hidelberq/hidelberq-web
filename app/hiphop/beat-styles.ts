@@ -20,6 +20,8 @@ export interface BeatPreset {
 	genre: string;
 	/** BPM の範囲 [最小, 最大] */
 	bpm: [number, number];
+	/** 曲の長さ (秒) の範囲。省略時は DEFAULT_DURATION_RANGE */
+	duration?: [number, number];
 	/** 楽器・音色の候補。毎回ここから 2 つ選ぶ */
 	instruments: string[];
 	/** 日記で指定するときの呼び名 (大文字小文字・空白・ハイフンは無視して部分一致) */
@@ -41,6 +43,7 @@ export const BEAT_PRESETS: BeatPreset[] = [
 		label: "ローファイ",
 		genre: "lo-fi hip hop, mellow",
 		bpm: [70, 85],
+		duration: [180, 240],
 		instruments: ["dusty rhodes", "tape hiss", "soft kick", "nylon guitar", "warm pads"],
 		aliases: ["lofi", "lowfi", "ローファイ", "チル", "chill"],
 	},
@@ -49,6 +52,7 @@ export const BEAT_PRESETS: BeatPreset[] = [
 		label: "ジャズ",
 		genre: "jazz rap instrumental, jazzy hip hop",
 		bpm: [84, 96],
+		duration: [180, 240],
 		instruments: ["muted trumpet", "upright bass", "brushed drums", "vibraphone", "saxophone licks"],
 		aliases: ["jazz", "ジャズ"],
 	},
@@ -57,6 +61,7 @@ export const BEAT_PRESETS: BeatPreset[] = [
 		label: "トラップ",
 		genre: "trap, hard 808",
 		bpm: [130, 150],
+		duration: [150, 210],
 		instruments: ["rolling hi-hats", "dark bells", "plucked synth", "orchestral hits", "deep sub bass"],
 		aliases: ["trap", "トラップ"],
 	},
@@ -65,6 +70,7 @@ export const BEAT_PRESETS: BeatPreset[] = [
 		label: "ドリル",
 		genre: "uk drill, sliding 808",
 		bpm: [138, 144],
+		duration: [150, 210],
 		instruments: ["dark piano", "eerie choir", "syncopated hi-hats", "staccato strings"],
 		aliases: ["drill", "ドリル"],
 	},
@@ -81,6 +87,7 @@ export const BEAT_PRESETS: BeatPreset[] = [
 		label: "フォンク",
 		genre: "phonk, memphis style",
 		bpm: [130, 145],
+		duration: [150, 210],
 		instruments: ["cowbell melody", "distorted 808", "lo-fi vocal chops", "drift synth"],
 		aliases: ["phonk", "フォンク"],
 	},
@@ -89,6 +96,7 @@ export const BEAT_PRESETS: BeatPreset[] = [
 		label: "クラウドラップ",
 		genre: "cloud rap, dreamy",
 		bpm: [65, 75],
+		duration: [180, 240],
 		instruments: ["ethereal pads", "reverb guitar", "airy synth", "slow 808"],
 		aliases: ["cloud", "クラウド"],
 	},
@@ -129,6 +137,7 @@ export const BEAT_PRESETS: BeatPreset[] = [
 		label: "シネマティック",
 		genre: "cinematic orchestral hip hop, epic",
 		bpm: [80, 92],
+		duration: [180, 240],
 		instruments: ["string section", "choir", "brass", "timpani", "piano ostinato"],
 		aliases: ["cinematic", "orchestral", "シネマティック", "オーケストラ", "映画"],
 	},
@@ -137,6 +146,7 @@ export const BEAT_PRESETS: BeatPreset[] = [
 		label: "アブストラクト",
 		genre: "abstract instrumental hip hop, off-grid swing drums",
 		bpm: [84, 94],
+		duration: [180, 240],
 		instruments: ["detuned synths", "chopped samples", "warm sub bass", "glitchy percussion"],
 		aliases: ["abstract", "アブストラクト", "beatmaker", "ビートメイク"],
 	},
@@ -153,6 +163,7 @@ export const BEAT_PRESETS: BeatPreset[] = [
 		label: "ジャージークラブ",
 		genre: "jersey club hip hop, bouncy kicks",
 		bpm: [138, 145],
+		duration: [150, 210],
 		instruments: ["bed squeak samples", "vocal chops", "bright synths", "triplet kicks"],
 		aliases: ["jersey", "ジャージー"],
 	},
@@ -161,6 +172,7 @@ export const BEAT_PRESETS: BeatPreset[] = [
 		label: "レイジ",
 		genre: "rage beat, hyper",
 		bpm: [150, 165],
+		duration: [150, 210],
 		instruments: ["supersaw synth lead", "distorted 808", "arpeggiated synths"],
 		aliases: ["rage", "レイジ"],
 	},
@@ -190,6 +202,14 @@ export const BEAT_PRESETS: BeatPreset[] = [
 	},
 ];
 
+/**
+ * 曲の長さ (秒) の既定の範囲。短すぎる曲にしないよう 150 秒 (2 分半) 以上にする。
+ * 激しい曲調は短め、ゆったりした曲調は長めの範囲を BeatPreset.duration に持たせている
+ */
+export const DEFAULT_DURATION_RANGE: [number, number] = [150, 240];
+/** 日記で長さを指定したときに受け付ける範囲 (Suno V6 系の上限は 360 秒) */
+export const DIRECTIVE_DURATION_RANGE: [number, number] = [60, 360];
+
 /** 「おまかせ」を表す言葉。これだけ書かれていたらランダムのまま */
 const RANDOM_WORDS = ["random", "ランダム", "おまかせ", "お任せ"];
 
@@ -197,6 +217,12 @@ const RANDOM_WORDS = ["random", "ランダム", "おまかせ", "お任せ"];
 const DIRECTIVE_LINE = /^\s*#(?:beat|ビート)(?=$|[\s:：])[:：]?\s*(.*)$/i;
 const TITLE_PATTERN = /(?:タイトル|title)\s*[:：]\s*(.+)$/i;
 const BPM_PATTERN = /(\d{2,3})\s*bpm/i;
+// 長さ: 「3分」「2分30秒」「200秒」「3:30」
+const DURATION_PATTERNS: Array<{ pattern: RegExp; toSeconds: (m: RegExpMatchArray) => number }> = [
+	{ pattern: /(\d{1,2})\s*分\s*(?:(\d{1,2})\s*秒)?/, toSeconds: (m) => Number(m[1]) * 60 + Number(m[2] ?? 0) },
+	{ pattern: /(\d{2,3})\s*秒/, toSeconds: (m) => Number(m[1]) },
+	{ pattern: /(?<![\d:])(\d):([0-5]\d)(?![\d:])/, toSeconds: (m) => Number(m[1]) * 60 + Number(m[2]) },
+];
 
 export interface BeatDirective {
 	/** 指定行の中身をつなげたもの (#beat は除く) */
@@ -205,6 +231,8 @@ export interface BeatDirective {
 	presetId: string | null;
 	/** 指定された BPM */
 	bpm: number | null;
+	/** 指定された曲の長さ (秒) */
+	durationSeconds: number | null;
 	/** 指定されたタイトル */
 	title: string | null;
 	/** 曲調・BPM・タイトル以外の自由な指定 (例: 「ピアノ多めで」) */
@@ -267,6 +295,17 @@ export function parseDirectiveText(raw: string): BeatDirective {
 		rest = rest.replace(bpmMatch[0], " ").trim();
 	}
 
+	let durationSeconds: number | null = null;
+	for (const { pattern, toSeconds } of DURATION_PATTERNS) {
+		const m = rest.match(pattern);
+		if (!m) continue;
+		const seconds = toSeconds(m);
+		const [min, max] = DIRECTIVE_DURATION_RANGE;
+		if (seconds >= min && seconds <= max) durationSeconds = seconds;
+		rest = rest.replace(m[0], " ").trim();
+		break;
+	}
+
 	const isRandom = RANDOM_WORDS.some((w) => normalize(rest) === normalize(w));
 	const preset = isRandom ? null : findPresetByAlias(rest);
 	const hint = isRandom ? "" : rest.replace(/\s+/g, " ").trim();
@@ -275,6 +314,7 @@ export function parseDirectiveText(raw: string): BeatDirective {
 		raw: raw.trim(),
 		presetId: preset?.id ?? null,
 		bpm,
+		durationSeconds,
 		title,
 		hint: hint || null,
 	};
@@ -304,6 +344,7 @@ export function splitBeatDirectives(diary: string): { diary: string; directive: 
 		raw: found.filter(Boolean).join(" / "),
 		presetId: parsed.find((p) => p.presetId)?.presetId ?? null,
 		bpm: parsed.find((p) => p.bpm)?.bpm ?? null,
+		durationSeconds: parsed.find((p) => p.durationSeconds)?.durationSeconds ?? null,
 		title: parsed.find((p) => p.title)?.title ?? null,
 		hint: parsed.map((p) => p.hint).filter(Boolean).join(" / ") || null,
 	};
@@ -324,12 +365,21 @@ function pickSome<T>(items: T[], count: number, rng: () => number): T[] {
 	return picked;
 }
 
+/** 範囲内の長さを 10 秒刻みでランダムに選ぶ */
+export function randomDuration(range: [number, number], rng: () => number = Math.random): number {
+	const [min, max] = range;
+	const steps = Math.floor((max - min) / 10);
+	return min + (Math.floor(rng() * (steps + 1)) % (steps + 1)) * 10;
+}
+
 export interface BeatSelection {
 	preset: BeatPreset;
 	bpm: number;
 	instruments: string[];
 	/** 日記の指定で曲調が決まったか (false ならランダム) */
 	presetFromDirective: boolean;
+	/** 曲の長さ (秒) */
+	durationSeconds: number;
 }
 
 /**
@@ -346,9 +396,11 @@ export function selectBeat(
 	const preset = specified ?? pickRandom(candidates.length > 0 ? candidates : BEAT_PRESETS, rng);
 	const [min, max] = preset.bpm;
 	const bpm = directive?.bpm ?? min + Math.floor(rng() * (max - min + 1));
+	const durationSeconds = directive?.durationSeconds ?? randomDuration(preset.duration ?? DEFAULT_DURATION_RANGE, rng);
 	return {
 		preset,
 		bpm,
+		durationSeconds,
 		instruments: pickSome(preset.instruments, 2, rng),
 		presetFromDirective: specified !== null,
 	};
@@ -384,5 +436,6 @@ export const DIRECTIVE_EXAMPLES = [
 	"#beat lofi 75bpm",
 	"#beat ジャズ ピアノ多めで夜っぽく",
 	"#beat 和風 タイトル:雨の帰り道",
+	"#beat シネマティック 4分",
 	"#beat おまかせ タイトル:冬至",
 ];

@@ -563,6 +563,7 @@ function DiaryDirectiveSummary({ diary }: { diary: string }) {
 	const parts = [
 		`曲調: ${preset ? preset.label : "ランダム"}`,
 		directive.bpm ? `${directive.bpm}bpm` : null,
+		directive.durationSeconds ? `${directive.durationSeconds}秒` : null,
 		directive.title ? `タイトル: ${directive.title}` : null,
 		directive.hint ? `雰囲気: ${directive.hint}` : null,
 	].filter(Boolean);

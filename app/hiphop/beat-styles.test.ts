@@ -2,7 +2,9 @@ import { describe, expect, it } from "bun:test";
 import {
 	BEAT_PRESETS,
 	DIRECTIVE_EXAMPLES,
+	DEFAULT_DURATION_RANGE,
 	composeStyle,
+	randomDuration,
 	findPresetByAlias,
 	findPresetByStyle,
 	parseDirectiveText,
@@ -148,5 +150,44 @@ describe("composeStyle", () => {
 		const style = composeStyle(["boom bap hip hop", long]);
 		expect(style.length).toBeLessThanOrEqual(200);
 		expect(style.startsWith("boom bap hip hop")).toBe(true);
+	});
+});
+
+describe("曲の長さ", () => {
+	it("日記で長さを指定できる", () => {
+		expect(parseDirectiveText("トラップ 3分").durationSeconds).toBe(180);
+		expect(parseDirectiveText("lofi 2分30秒").durationSeconds).toBe(150);
+		expect(parseDirectiveText("jazz 200秒").durationSeconds).toBe(200);
+		expect(parseDirectiveText("jazz 3:30").durationSeconds).toBe(210);
+	});
+
+	it("長さの指定はヒントに残さない", () => {
+		const d = parseDirectiveText("シネマティック 4分");
+		expect(d.presetId).toBe("cinematic");
+		expect(d.hint).toBe("シネマティック");
+	});
+
+	it("範囲外の長さは使わない", () => {
+		expect(parseDirectiveText("trap 10分").durationSeconds).toBeNull();
+		expect(parseDirectiveText("trap 30秒").durationSeconds).toBeNull();
+	});
+
+	it("指定が無ければ 150 秒以上で、曲調ごとの範囲に収まる", () => {
+		for (let i = 0; i < 200; i++) {
+			const s = selectBeat(null);
+			const [min, max] = s.preset.duration ?? DEFAULT_DURATION_RANGE;
+			expect(s.durationSeconds).toBeGreaterThanOrEqual(Math.max(min, 150));
+			expect(s.durationSeconds).toBeLessThanOrEqual(max);
+			expect(s.durationSeconds % 10).toBe(0);
+		}
+	});
+
+	it("指定があればその長さを使う", () => {
+		expect(selectBeat(parseDirectiveText("drill 2分40秒")).durationSeconds).toBe(160);
+	});
+
+	it("randomDuration は両端も出る", () => {
+		expect(randomDuration([150, 240], () => 0)).toBe(150);
+		expect(randomDuration([150, 240], () => 0.9999)).toBe(240);
 	});
 });

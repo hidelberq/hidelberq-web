@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
 	BEAT_PRESETS,
+	DEFAULT_DURATION_RANGE,
 	DIRECTIVE_EXAMPLES,
 	type BeatSelection,
 	composeStyle,
@@ -47,7 +48,8 @@ export function BeatGuide({
 					書かなければ下の候補からランダムに選ばれます (前日と同じ曲調は避けます)。
 				</p>
 				<p>
-					曲調の呼び名・<code>90bpm</code>・<code>タイトル:〇〇</code> を書けます。それ以外の言葉 (「ピアノ多めで」など) も雰囲気の指定として使います。
+					曲調の呼び名・<code>90bpm</code>・長さ (<code>3分</code> / <code>2分30秒</code> / <code>200秒</code>)・<code>タイトル:〇〇</code> を書けます。
+					長さを書かなければ曲調ごとの範囲 (既定 {DEFAULT_DURATION_RANGE[0]}〜{DEFAULT_DURATION_RANGE[1]} 秒) からランダムです。それ以外の言葉 (「ピアノ多めで」など) も雰囲気の指定として使います。
 					<code>#beat</code> の行は日記本文から外すので、ヒーロー画像や公開ページの日記には出ません。行の途中の <code>#beat</code> は指定になりません。
 				</p>
 				<ul className="list-disc list-inside text-gray-500">
@@ -76,6 +78,12 @@ export function BeatGuide({
 				</dd>
 				<dt className="text-gray-500">BPM</dt>
 				<dd className="text-gray-300">{directive?.bpm ?? "曲調の範囲からランダム"}</dd>
+				<dt className="text-gray-500">長さ</dt>
+				<dd className="text-gray-300">
+					{directive?.durationSeconds
+						? formatDuration(directive.durationSeconds)
+						: `${formatRange(preset?.duration ?? DEFAULT_DURATION_RANGE)} からランダム`}
+				</dd>
 				<dt className="text-gray-500">タイトル</dt>
 				<dd className="text-gray-300">{directive?.title ?? "日記から自動"}</dd>
 				<dt className="text-gray-500">雰囲気の指定</dt>
@@ -101,6 +109,11 @@ export function BeatGuide({
 					</button>
 				)}
 			</div>
+			{selection && (
+				<p className="mt-2 text-xs text-gray-400">
+					選ばれた曲調: {selection.preset.label} / {selection.bpm}bpm / {formatDuration(selection.durationSeconds)}
+				</p>
+			)}
 			{previewStyle && (
 				<p className="mt-2 text-xs text-gray-300 break-words">
 					<span className="text-gray-500">スタイル (気分の言葉は本番では Gemini が日記から足します): </span>
@@ -115,6 +128,7 @@ export function BeatGuide({
 						<tr className="text-gray-500 text-left">
 							<th className="py-1 pr-2 font-normal">曲調</th>
 							<th className="py-1 pr-2 font-normal">BPM</th>
+							<th className="py-1 pr-2 font-normal">長さ</th>
 							<th className="py-1 font-normal">呼び名</th>
 						</tr>
 					</thead>
@@ -125,6 +139,7 @@ export function BeatGuide({
 								<td className="py-1 pr-2 whitespace-nowrap">
 									{p.bpm[0]}–{p.bpm[1]}
 								</td>
+								<td className="py-1 pr-2 whitespace-nowrap">{formatRange(p.duration ?? DEFAULT_DURATION_RANGE)}</td>
 								<td className="py-1 text-gray-400">{p.aliases.join(" / ")}</td>
 							</tr>
 						))}
@@ -133,4 +148,14 @@ export function BeatGuide({
 			</details>
 		</div>
 	);
+}
+
+function formatDuration(seconds: number): string {
+	const m = Math.floor(seconds / 60);
+	const s = seconds % 60;
+	return s === 0 ? `${m}分` : `${m}分${s}秒`;
+}
+
+function formatRange([min, max]: [number, number]): string {
+	return `${formatDuration(min)}〜${formatDuration(max)}`;
 }

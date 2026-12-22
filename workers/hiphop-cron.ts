@@ -7,7 +7,9 @@ import {
 	type BeatDirective,
 	type BeatSelection,
 	composeStyle,
+	DEFAULT_DURATION_RANGE,
 	findPresetByStyle,
+	randomDuration,
 	selectBeat,
 	splitBeatDirectives,
 } from "../app/hiphop/beat-styles";
@@ -75,8 +77,8 @@ async function fetchYesterdayWeather(
 const SUNO_API_BASE = "https://api.sunoapi.org/api/v1";
 // V4〜V5_5 は非推奨 (docs.sunoapi.org の generate-music)。V6 系のうち最新の V6_1 を使う
 const SUNO_MODEL = "V6_1";
-// V6 系は duration (10〜360 秒) を指定でき、省略時の既定は 20 秒とされているので明示する
-const SUNO_DURATION_SECONDS = 180;
+// V6 系は duration (10〜360 秒) を指定でき、省略時の既定は 20 秒とされているので毎回明示する。
+// 長さは曲調ごとの範囲 (既定 150〜240 秒) からランダム、または日記の #beat で指定する
 // V6 系の style は 1000 文字まで、title は 80 文字まで
 const SUNO_STYLE_MAX = 1000;
 const SUNO_TITLE_MAX = 80;
@@ -201,6 +203,7 @@ async function generateSunoTrack(
 	apiKey: string,
 	style: string,
 	title: string,
+	durationSeconds: number,
 ): Promise<string> {
 	const response = await fetch(`${SUNO_API_BASE}/generate`, {
 		method: "POST",
@@ -214,7 +217,7 @@ async function generateSunoTrack(
 			style: style.slice(0, SUNO_STYLE_MAX),
 			title: title.slice(0, SUNO_TITLE_MAX),
 			model: SUNO_MODEL,
-			duration: SUNO_DURATION_SECONDS,
+			duration: durationSeconds,
 			callBackUrl: "https://hidelberq.com/api/suno-callback",
 		}),
 	});
@@ -395,6 +398,7 @@ async function buildTrackPrompt(
 			preset: selection.preset.id,
 			presetFrom: selection.presetFromDirective ? "diary" : "random",
 			bpm: selection.bpm,
+			durationSeconds: selection.durationSeconds,
 			directive: directive?.raw ?? null,
 			gemini: text.trim(),
 		}),
@@ -469,7 +473,7 @@ export async function generateHiphopTrack(
 		excludePresetId: await findPreviousPresetId(db, todayDate),
 	});
 	console.log(
-		`Beat preset: ${selection.preset.id} (${selection.presetFromDirective ? "diary" : "random"}), ${selection.bpm}bpm`,
+		`Beat preset: ${selection.preset.id} (${selection.presetFromDirective ? "diary" : "random"}), ${selection.bpm}bpm, ${selection.durationSeconds}s`,
 	);
 	const { style, title, prompt } = await buildTrackPrompt(
 		ai,
@@ -483,7 +487,7 @@ export async function generateHiphopTrack(
 
 	// 4. Suno API でトラック生成 (前後の残りクレジットで 1 曲あたりの消費を記録する)
 	const creditsBefore = await tryGetSunoCredits(sunoApiKey);
-	const taskId = await generateSunoTrack(sunoApiKey, style, title);
+	const taskId = await generateSunoTrack(sunoApiKey, style, title, selection.durationSeconds);
 	console.log(`Suno task created: ${taskId}`);
 
 	// 5. ポーリングで完了を待つ
@@ -584,7 +588,8 @@ export async function generateHiphopTrackWithPrompt(
 
 	// Suno API でトラック生成
 	const creditsBefore = await tryGetSunoCredits(sunoApiKey);
-	const taskId = await generateSunoTrack(sunoApiKey, customStyle, customTitle);
+	const durationSeconds = randomDuration(DEFAULT_DURATION_RANGE);
+	const taskId = await generateSunoTrack(sunoApiKey, customStyle, customTitle, durationSeconds);
 	console.log(`Suno task created: ${taskId}`);
 
 	// ポーリングで完了を待つ
@@ -617,6 +622,7 @@ export async function generateHiphopTrackWithPrompt(
 		style: customStyle,
 		title: customTitle,
 		model: SUNO_MODEL,
+		durationSeconds,
 		creditsBefore,
 		creditsAfter,
 	});
