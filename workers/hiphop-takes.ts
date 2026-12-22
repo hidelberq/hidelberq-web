@@ -1,11 +1,12 @@
 import { drizzle } from "drizzle-orm/d1";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { hiphopTrackTakes, hiphopTracks } from "../app/db/schema";
+import { buildTakeR2Key } from "../app/hiphop/track-filename";
 
 /**
  * Hiphop トラックの「テイク」(候補) の保存と切り替え。
  *
- * - 生成した曲はテイクごとに別の R2 キーへ保存し、前の曲を上書きしない
+ * - 生成した曲はテイクごとに別の R2 キー (hiphop/日付/日付_曲名_短いID.mp3) へ保存し、前の曲を上書きしない
  * - hiphop_tracks の行が「その日に使う曲」で、どのテイクを使うかは切り替えられる
  * - いま使っているテイクは、hiphop_tracks.r2_key と同じ r2_key を持つテイク
  */
@@ -25,17 +26,6 @@ export interface NewTakeInput {
 	source: string;
 	sunoTaskId: string | null;
 	sunoAudioId: string | null;
-}
-
-/** R2 キーに使える文字だけにする */
-function safeKeyPart(value: string): string {
-	return value.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
-}
-
-/** テイクの R2 キー。曲ごとに別のキーにして、前の曲を上書きしない */
-function takeR2Key(date: string, sunoAudioId: string | null): string {
-	const suffix = (sunoAudioId && safeKeyPart(sunoAudioId)) || `${Date.now()}`;
-	return `hiphop/${date}/instrumental-${suffix}.mp3`;
 }
 
 /**
@@ -75,7 +65,8 @@ export async function archiveActiveTrack(db: Db, date: string): Promise<void> {
 
 /** 音声を R2 に保存し、テイクとして登録する (使う曲は切り替えない) */
 export async function storeTake(env: Env, db: Db, input: NewTakeInput): Promise<HiphopTake> {
-	const r2Key = takeR2Key(input.date, input.sunoAudioId);
+	// 「日付_曲名_短いID」の名前で保存する (同じ日に何度作っても上書きしない)
+	const r2Key = buildTakeR2Key(input.date, input.title, input.sunoAudioId);
 	await env.MUSIC_BUCKET.put(r2Key, input.audio, {
 		httpMetadata: {
 			contentType: "audio/mpeg",
