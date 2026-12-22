@@ -3,6 +3,7 @@ import { drizzle } from "drizzle-orm/d1";
 import { and, eq } from "drizzle-orm";
 import { hiphopTracks } from "../db/schema";
 import { getTake } from "../../workers/hiphop-takes";
+import { attachmentContentDisposition, buildDownloadFileName } from "../hiphop/track-filename";
 
 /**
  * 日替わりHiphopトラックの音声ファイルを配信するloader
@@ -32,6 +33,7 @@ export async function loader({ params, request, context }: Route.LoaderArgs) {
 	// ?take=ID のテイクは中身が変わらないので長くキャッシュする。
 	// 日付だけの URL は「その日に使う曲」で、切り替えられるので短めにする
 	let cacheControl = "public, max-age=300";
+	let title: string | null = null;
 
 	const takeParam = url.searchParams.get("take");
 	if (takeParam) {
@@ -40,14 +42,16 @@ export async function loader({ params, request, context }: Route.LoaderArgs) {
 			return new Response("Take not found", { status: 404 });
 		}
 		object = await bucket.get(take.r2Key);
+		title = take.title;
 		cacheControl = "public, max-age=31536000, immutable";
 	} else {
 		// その日に使う曲の R2 キーを DB から引く (テイク機能より前の曲は決まった名前のキー)
 		const [active] = await db
-			.select({ r2Key: hiphopTracks.r2Key })
+			.select({ r2Key: hiphopTracks.r2Key, title: hiphopTracks.title })
 			.from(hiphopTracks)
 			.where(and(eq(hiphopTracks.date, date), eq(hiphopTracks.type, type)))
 			.limit(1);
+		title = active?.title ?? null;
 		if (active?.r2Key) {
 			object = await bucket.get(active.r2Key);
 			if (active.r2Key.endsWith(".m4a")) {
@@ -81,11 +85,18 @@ export async function loader({ params, request, context }: Route.LoaderArgs) {
 	};
 
 	if (isDownload) {
-		const downloadFilename = takeParam
-			? `${date}-${type}-take${takeParam}.${ext}`
-			: `${date}-${type}.${ext}`;
-		headers["Content-Disposition"] =
-			`attachment; filename="${downloadFilename}"`;
+		// 「日付_曲名.mp3」でダウンロードさせる (同じ日の別テイクは「_take番号」を付けて区別)
+		const label = takeParam ? `${type}-take${takeParam}` : type;
+		const downloadFilename = buildDownloadFileName(
+			date,
+			takeParam && title ? `${title}_take${takeParam}` : title,
+			ext,
+			label,
+		);
+		headers["Content-Disposition"] = attachmentContentDisposition(
+			downloadFilename,
+			`${date}-${label}.${ext}`,
+		);
 	}
 
 	return new Response(object.body, { headers });
