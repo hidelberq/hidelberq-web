@@ -126,39 +126,57 @@ async function buildImagePrompt(
     return prompt.trim();
 }
 
+/** ヒーロー画像の生成に使うモデル (Imagen 4 は 2026-08-17 に提供終了したため後継の Nano Banana 2.1 を使う) */
+const IMAGE_MODEL = "gemini-nano-banana-2.1";
+
+type GeneratedImage = {
+    bytes: Uint8Array;
+    mimeType: string;
+};
+
 /**
- * Imagen 4 で画像を生成し、PNG バイナリを返す
+ * Gemini の画像生成モデル (Nano Banana 2.1) で画像を生成し、バイナリと MIME タイプを返す
  */
 async function generateImage(
     ai: GoogleGenAI,
     prompt: string,
-): Promise<Uint8Array> {
-    const response = await ai.models.generateImages({
-        model: "imagen-4.0-generate-001",
-        prompt,
+): Promise<GeneratedImage> {
+    const response = await ai.models.generateContent({
+        model: IMAGE_MODEL,
+        contents: prompt,
         config: {
-            numberOfImages: 1,
-            aspectRatio: "16:9",
+            responseModalities: ["TEXT", "IMAGE"],
+            imageConfig: {
+                aspectRatio: "16:9",
+            },
         },
     });
 
-    const generatedImages = response.generatedImages;
-    if (!generatedImages || generatedImages.length === 0) {
-        throw new Error("Imagen 4 did not return any images");
-    }
+    const candidate = response.candidates?.[0];
+    const parts = candidate?.content?.parts ?? [];
+    // 思考過程 (thought) の画像ではなく、最終出力の画像パートを使う
+    const imagePart = parts.find((p) => p.inlineData?.data && !p.thought);
 
-    const imageBytes = generatedImages[0].image?.imageBytes;
-    if (!imageBytes) {
-        throw new Error("Imagen 4 returned empty image data");
+    if (!imagePart?.inlineData?.data) {
+        const text = parts
+            .filter((p) => typeof p.text === "string" && !p.thought)
+            .map((p) => p.text)
+            .join("");
+        throw new Error(
+            `${IMAGE_MODEL} did not return an image (finishReason: ${candidate?.finishReason ?? "unknown"}${text ? `, text: ${text.slice(0, 200)}` : ""})`,
+        );
     }
 
     // base64 → Uint8Array
-    const binaryString = atob(imageBytes);
+    const binaryString = atob(imagePart.inlineData.data);
     const bytes = new Uint8Array(binaryString.length);
     for (let i = 0; i < binaryString.length; i++) {
         bytes[i] = binaryString.charCodeAt(i);
     }
-    return bytes;
+    return {
+        bytes,
+        mimeType: imagePart.inlineData.mimeType ?? "image/png",
+    };
 }
 
 // --- Main ---
@@ -205,14 +223,14 @@ export async function generateHeroImage(env: Env): Promise<string | null> {
     );
     console.log("Image prompt:", imagePrompt);
 
-    // 4. Imagen 4 で画像生成
-    const imageBytes = await generateImage(ai, imagePrompt);
-    console.log(`Generated image: ${imageBytes.length} bytes`);
+    // 4. 画像生成
+    const image = await generateImage(ai, imagePrompt);
+    console.log(`Generated image: ${image.bytes.length} bytes (${image.mimeType})`);
 
     // 5. R2 に保存
-    await env.HERO_BUCKET.put(imageKey, imageBytes, {
+    await env.HERO_BUCKET.put(imageKey, image.bytes, {
         httpMetadata: {
-            contentType: "image/png",
+            contentType: image.mimeType,
             cacheControl: "public, max-age=86400",
         },
     });
@@ -270,14 +288,14 @@ export async function regenerateHeroImageWithPrompt(
 
     console.log(`Regenerating hero image for ${targetDate} with custom prompt`);
 
-    // Imagen 4 で画像生成
-    const imageBytes = await generateImage(ai, customPrompt);
-    console.log(`Generated image: ${imageBytes.length} bytes`);
+    // 画像生成
+    const image = await generateImage(ai, customPrompt);
+    console.log(`Generated image: ${image.bytes.length} bytes (${image.mimeType})`);
 
     // R2 に保存（上書き）
-    await env.HERO_BUCKET.put(imageKey, imageBytes, {
+    await env.HERO_BUCKET.put(imageKey, image.bytes, {
         httpMetadata: {
-            contentType: "image/png",
+            contentType: image.mimeType,
             cacheControl: "public, max-age=86400",
         },
     });

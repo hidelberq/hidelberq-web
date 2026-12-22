@@ -17,7 +17,8 @@ export async function loader({ params, context }: Route.LoaderArgs) {
 
 	return new Response(object.body, {
 		headers: {
-			"Content-Type": "image/png",
+			// 生成モデルによっては PNG 以外を返すため、保存時の Content-Type を優先する
+			"Content-Type": object.httpMetadata?.contentType ?? "image/png",
 			"Cache-Control": "public, max-age=86400",
 			ETag: object.httpEtag,
 		},
