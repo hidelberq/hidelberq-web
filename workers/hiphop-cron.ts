@@ -64,37 +64,103 @@ async function fetchYesterdayWeather(
 
 // --- Suno API (sunoapi.org) ---
 
-interface SunoGenerateResponse {
+const SUNO_API_BASE = "https://api.sunoapi.org/api/v1";
+// V4 は非推奨だが後方互換のため受け付けられている。変更すると曲調や消費クレジットが変わるので据え置く
+const SUNO_MODEL = "V4";
+
+interface SunoApiResponse<T> {
 	code: number;
 	msg: string;
-	data: {
-		taskId: string;
-	};
+	data: T;
 }
 
+/** 生成済みトラックの情報（API のキー名の違いを吸収したもの） */
 interface SunoTrackData {
 	id: string;
 	audioUrl: string;
-	streamAudioUrl: string;
-	imageUrl: string;
-	prompt: string;
-	modelName: string;
 	title: string;
-	tags: string;
-	createTime: string;
 	duration: number;
 }
 
-interface SunoRecordInfoResponse {
-	code: number;
-	msg: string;
-	data: {
-		taskId: string;
-		status: string;
-		response: {
-			sunoData: SunoTrackData[];
-		};
+/**
+ * record-info の sunoData の 1 件。
+ * 公式ドキュメントではキーが snake_case (audio_url など) だが、
+ * 実装当初は camelCase (audioUrl など) で返っていたので両方を受け付ける
+ */
+interface RawSunoTrack {
+	id?: string;
+	audioUrl?: string;
+	audio_url?: string;
+	sourceAudioUrl?: string;
+	source_audio_url?: string;
+	title?: string;
+	duration?: number | string;
+}
+
+interface SunoRecordInfo {
+	taskId: string;
+	status: string;
+	errorCode?: number | string | null;
+	errorMessage?: string | null;
+	response?: {
+		sunoData?: RawSunoTrack[] | null;
+	} | null;
+}
+
+// record-info の status のうち失敗を表すもの（公式ドキュメント記載の値 + 旧実装で見ていた値）
+const SUNO_FAILED_STATUSES = new Set([
+	"CREATE_TASK_FAILED",
+	"GENERATE_AUDIO_FAILED",
+	"CALLBACK_EXCEPTION",
+	"SENSITIVE_WORD_ERROR",
+	"FAILED",
+	"ERROR",
+]);
+
+/**
+ * Suno API のエラーコードを読みやすいメッセージにする
+ */
+function describeSunoError(code: number, msg: string): string {
+	switch (code) {
+		case 401:
+			return `Suno API の認証に失敗しました（SUNO_API_KEY を確認してください）: ${msg}`;
+		case 429:
+			// sunoapi.org のドキュメントでは、クレジット不足時は 429 で失敗するとされている
+			return `Suno API のクレジットが不足しています（sunoapi.org でチャージが必要です）: ${msg}`;
+		default:
+			return `Suno API error (code ${code}): ${msg}`;
+	}
+}
+
+function normalizeSunoTrack(raw: RawSunoTrack): SunoTrackData | null {
+	const audioUrl =
+		raw.audioUrl ?? raw.audio_url ?? raw.sourceAudioUrl ?? raw.source_audio_url;
+	if (!audioUrl) return null;
+	const duration = Number(raw.duration);
+	return {
+		id: raw.id ?? "",
+		audioUrl,
+		title: raw.title ?? "",
+		duration: Number.isFinite(duration) ? duration : 0,
 	};
+}
+
+/**
+ * Suno API の残りクレジットを取得
+ */
+export async function getSunoCredits(apiKey: string): Promise<number> {
+	const response = await fetch(`${SUNO_API_BASE}/generate/credit`, {
+		headers: { Authorization: `Bearer ${apiKey}` },
+	});
+	if (!response.ok) {
+		const text = await response.text();
+		throw new Error(`Suno API credit error: ${response.status} ${text}`);
+	}
+	const result = (await response.json()) as SunoApiResponse<number>;
+	if (result.code !== 200) {
+		throw new Error(describeSunoError(result.code, result.msg));
+	}
+	return result.data;
 }
 
 /**
@@ -105,33 +171,33 @@ async function generateSunoTrack(
 	style: string,
 	title: string,
 ): Promise<string> {
-	const response = await fetch(
-		"https://api.sunoapi.org/api/v1/generate",
-		{
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-				Authorization: `Bearer ${apiKey}`,
-			},
-			body: JSON.stringify({
-				customMode: true,
-				instrumental: true,
-				style,
-				title,
-				model: "V4",
-				callBackUrl: "https://hidelberq.com/api/suno-callback",
-			}),
+	const response = await fetch(`${SUNO_API_BASE}/generate`, {
+		method: "POST",
+		headers: {
+			"Content-Type": "application/json",
+			Authorization: `Bearer ${apiKey}`,
 		},
-	);
+		body: JSON.stringify({
+			customMode: true,
+			instrumental: true,
+			// V4 の style は 200 文字まで、title は 80 文字まで
+			style: style.slice(0, 200),
+			title: title.slice(0, 80),
+			model: SUNO_MODEL,
+			callBackUrl: "https://hidelberq.com/api/suno-callback",
+		}),
+	});
 
 	if (!response.ok) {
 		const text = await response.text();
 		throw new Error(`Suno API generate error: ${response.status} ${text}`);
 	}
 
-	const result = (await response.json()) as SunoGenerateResponse;
-	if (result.code !== 200) {
-		throw new Error(`Suno API error: ${result.msg}`);
+	const result = (await response.json()) as SunoApiResponse<{
+		taskId: string;
+	} | null>;
+	if (result.code !== 200 || !result.data?.taskId) {
+		throw new Error(describeSunoError(result.code, result.msg));
 	}
 	return result.data.taskId;
 }
@@ -146,12 +212,13 @@ async function pollSunoTask(
 ): Promise<SunoTrackData> {
 	const startTime = Date.now();
 	const pollInterval = 10000; // 10秒間隔
+	let lastStatus = "unknown";
 
 	while (Date.now() - startTime < maxWaitMs) {
 		await new Promise((resolve) => setTimeout(resolve, pollInterval));
 
 		const response = await fetch(
-			`https://api.sunoapi.org/api/v1/generate/record-info?taskId=${taskId}`,
+			`${SUNO_API_BASE}/generate/record-info?taskId=${encodeURIComponent(taskId)}`,
 			{
 				headers: {
 					Authorization: `Bearer ${apiKey}`,
@@ -164,29 +231,36 @@ async function pollSunoTask(
 			continue;
 		}
 
-		const result = (await response.json()) as SunoRecordInfoResponse;
+		const result = (await response.json()) as SunoApiResponse<SunoRecordInfo | null>;
+		if (result.code !== 200 || !result.data) {
+			throw new Error(describeSunoError(result.code, result.msg));
+		}
 
-		if (result.data.status === "SUCCESS") {
-			const tracks = result.data.response.sunoData;
-			if (tracks && tracks.length > 0) {
+		const { status } = result.data;
+		lastStatus = status;
+
+		if (SUNO_FAILED_STATUSES.has(status)) {
+			const detail = result.data.errorMessage || result.msg;
+			throw new Error(`Suno API task failed (${status}): ${detail}`);
+		}
+
+		const tracks = (result.data.response?.sunoData ?? [])
+			.map(normalizeSunoTrack)
+			.filter((t): t is SunoTrackData => t !== null);
+
+		if (status === "SUCCESS") {
+			if (tracks.length > 0) {
 				return tracks[0]; // 最初のトラックを使用
 			}
-			throw new Error("Suno API returned SUCCESS but no track data");
+			throw new Error("Suno API returned SUCCESS but no track with audio URL");
 		}
 
-		if (
-			result.data.status === "FAILED" ||
-			result.data.status === "ERROR"
-		) {
-			throw new Error(
-				`Suno API task failed: ${result.msg}`,
-			);
-		}
-
-		console.log(`Suno task ${taskId} status: ${result.data.status}, waiting...`);
+		console.log(`Suno task ${taskId} status: ${status}, waiting...`);
 	}
 
-	throw new Error(`Suno API task ${taskId} timed out after ${maxWaitMs}ms`);
+	throw new Error(
+		`Suno API task ${taskId} timed out after ${maxWaitMs}ms (last status: ${lastStatus})`,
+	);
 }
 
 /**
@@ -361,7 +435,7 @@ export async function generateHiphopTrack(
 			.set({
 				r2Key,
 				backupUrl: track.audioUrl,
-				title: track.title,
+				title: track.title || title,
 				prompt,
 				style,
 				duration: Math.round(track.duration),
@@ -376,7 +450,7 @@ export async function generateHiphopTrack(
 			type: "instrumental",
 			r2Key,
 			backupUrl: track.audioUrl,
-			title: track.title,
+			title: track.title || title,
 			prompt,
 			style,
 			duration: Math.round(track.duration),
@@ -388,7 +462,7 @@ export async function generateHiphopTrack(
 
 	console.log(`Hiphop track generation completed for ${todayDate}`);
 	const sourceLabel = source === "diary" ? "日記" : "天気";
-	return `Hiphopトラックを生成 (${sourceLabel}ベース: ${todayDate}) - ${track.title}`;
+	return `Hiphopトラックを生成 (${sourceLabel}ベース: ${todayDate}) - ${track.title || title}`;
 }
 
 /**

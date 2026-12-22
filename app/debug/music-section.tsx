@@ -26,6 +26,7 @@ export function MusicSection({
 	const uploadFetcher = useFetcher();
 	const diaryFetcher = useFetcher();
 	const customFetcher = useFetcher();
+	const creditFetcher = useFetcher();
 
 	const isGenerating =
 		generateFetcher.state === "submitting" ||
@@ -36,6 +37,9 @@ export function MusicSection({
 	const isFetchingDiary =
 		diaryFetcher.state === "submitting" ||
 		diaryFetcher.state === "loading";
+	const isCheckingCredits =
+		creditFetcher.state === "submitting" ||
+		creditFetcher.state === "loading";
 	const isCustomGenerating =
 		customFetcher.state === "submitting" ||
 		customFetcher.state === "loading";
@@ -73,6 +77,8 @@ export function MusicSection({
 		diaryFetcher.data as Record<string, unknown> | undefined;
 	const customFeedback =
 		customFetcher.data as Record<string, unknown> | undefined;
+	const creditFeedback =
+		creditFetcher.data as Record<string, unknown> | undefined;
 
 	return (
 		<section>
@@ -80,6 +86,7 @@ export function MusicSection({
 			<ActionFeedback data={uploadFeedback} />
 			<ActionFeedback data={diaryFeedback} />
 			<ActionFeedback data={customFeedback} />
+			<ActionFeedback data={creditFeedback} />
 
 			<div className="flex items-center justify-between mb-4">
 				<h2 className="text-lg font-bold text-pink-400">
@@ -88,29 +95,41 @@ export function MusicSection({
 						({trackCount}件)
 					</span>
 				</h2>
-				<generateFetcher.Form method="post">
-					<input type="hidden" name="intent" value="generate-hiphop" />
-					<button
-						type="submit"
-						disabled={isGenerating}
-						className="flex items-center gap-2 text-sm text-pink-400 hover:text-pink-300 transition-colors disabled:opacity-50 px-3 py-1.5 rounded-full hover:bg-pink-400/10 border border-pink-400/30"
-					>
-						<svg
-							className={`w-4 h-4 ${isGenerating ? "animate-spin" : ""}`}
-							fill="none"
-							viewBox="0 0 24 24"
-							stroke="currentColor"
+				<div className="flex items-center gap-2">
+					<creditFetcher.Form method="post">
+						<input type="hidden" name="intent" value="check-suno-credits" />
+						<button
+							type="submit"
+							disabled={isCheckingCredits}
+							className="text-sm text-gray-400 hover:text-gray-300 transition-colors disabled:opacity-50 px-3 py-1.5 rounded-full hover:bg-gray-400/10 border border-gray-600"
 						>
-							<path
-								strokeLinecap="round"
-								strokeLinejoin="round"
-								strokeWidth={2}
-								d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"
-							/>
-						</svg>
-						{isGenerating ? "生成中..." : "自動生成"}
-					</button>
-				</generateFetcher.Form>
+							{isCheckingCredits ? "確認中..." : "クレジット確認"}
+						</button>
+					</creditFetcher.Form>
+					<generateFetcher.Form method="post">
+						<input type="hidden" name="intent" value="generate-hiphop" />
+						<button
+							type="submit"
+							disabled={isGenerating}
+							className="flex items-center gap-2 text-sm text-pink-400 hover:text-pink-300 transition-colors disabled:opacity-50 px-3 py-1.5 rounded-full hover:bg-pink-400/10 border border-pink-400/30"
+						>
+							<svg
+								className={`w-4 h-4 ${isGenerating ? "animate-spin" : ""}`}
+								fill="none"
+								viewBox="0 0 24 24"
+								stroke="currentColor"
+							>
+								<path
+									strokeLinecap="round"
+									strokeLinejoin="round"
+									strokeWidth={2}
+									d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"
+								/>
+							</svg>
+							{isGenerating ? "生成中..." : "自動生成"}
+						</button>
+					</generateFetcher.Form>
+				</div>
 			</div>
 
 			{/* 日記取得テスト */}
