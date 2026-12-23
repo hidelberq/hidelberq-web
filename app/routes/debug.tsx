@@ -5,7 +5,7 @@ import { newsCache, heroImages, scrapedArticles, tweets, scrapeSites, activityLo
 import { and, desc, eq, sql } from "drizzle-orm";
 import { GoogleGenAI } from "@google/genai";
 import { generateHeroImage, regenerateHeroImageWithPrompt } from "../../workers/hero-image";
-import { generateHiphopTrack, generateHiphopTrackWithPrompt, getSunoCredits, importSunoTaskTakes } from "../../workers/hiphop-cron";
+import { generateHiphopTrack, generateHiphopTrackWithPrompt, getSunoCredits, importSunoTaskTakes, regenerateMemberRequest } from "../../workers/hiphop-cron";
 import { isTakeFile, listTakes, selectTake } from "../../workers/hiphop-takes";
 import { fetchDiaryFromWorkflowz, isWorkflowzConfigured } from "../../workers/workflowz";
 import { forceGenerateAitterTweets } from "../../workers/aitter-cron";
@@ -608,6 +608,24 @@ export async function action({ request, context }: Route.ActionArgs) {
 			};
 		} catch (e) {
 			return { error: `テイク切り替えエラー: ${e instanceof Error ? e.message : String(e)}` };
+		}
+	}
+
+	// --- メンバーの #beat から曲を作り直す (クレジットを使う) ---
+	if (intent === "regenerate-member-request") {
+		const date = formData.get("date") as string;
+		const handle = ((formData.get("handle") as string) ?? "").trim().replace(/^@/, "");
+		if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+			return { error: "日付のフォーマットが不正です (YYYY-MM-DD)" };
+		}
+		if (!/^[A-Za-z0-9_]{1,50}$/.test(handle)) {
+			return { error: "メンバー名が不正です" };
+		}
+		try {
+			const message = await regenerateMemberRequest(context.cloudflare.env, date, handle);
+			return { ok: true, intent: "music", message };
+		} catch (e) {
+			return { error: `作り直しエラー: ${e instanceof Error ? e.message : String(e)}` };
 		}
 	}
 
