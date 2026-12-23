@@ -1,6 +1,7 @@
 import { Link, type MetaDescriptor } from "react-router";
 import { useAudioPlayer } from "../audio-player-context";
 import { TrackCard } from "./track-card";
+import { VocalStudio } from "./vocal-studio";
 import {
 	buildShareDescription,
 	formatTrackDuration,
@@ -101,6 +102,10 @@ export function TrackDetailPage({ data }: { data: TrackDetailData }) {
 								large
 							/>
 						))}
+					</div>
+					{/* トラックを流しながら歌を録って、ブラウザの中で 1 曲にする */}
+					<div className="mt-4">
+						<VocalStudio key={date + (tracks[0]?.takeId ?? "")} date={date} tracks={tracks} />
 					</div>
 				</section>
 
