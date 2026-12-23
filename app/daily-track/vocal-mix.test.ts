@@ -1,6 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import {
+	applyFades,
 	buildVocalMixFileName,
+	clampRange,
+	floatToInt16,
+	isWholeRange,
+	timelinePeaks,
 	clampLatencyMs,
 	encodeWav,
 	formatClock,
@@ -100,6 +105,15 @@ describe("buildVocalMixFileName", () => {
 		);
 	});
 
+	it("mp3 と、範囲を切ったときの名前", () => {
+		expect(buildVocalMixFileName("2026-12-23", "視界良好", "mix", "mp3")).toBe(
+			"2026-12-23_視界良好_with-vocal.mp3",
+		);
+		expect(
+			buildVocalMixFileName("2026-12-23", "視界良好", "track", "mp3", { start: 30.4, end: 75 }),
+		).toBe("2026-12-23_視界良好_cut_0030-0115.mp3");
+	});
+
 	it("曲名が無ければ daily-track", () => {
 		expect(buildVocalMixFileName("2026-12-23", null, "mix")).toBe(
 			"2026-12-23_daily-track_with-vocal.wav",
@@ -127,5 +141,64 @@ describe("ほか", () => {
 		expect(l.length).toBe(1000);
 		expect(r.length).toBe(1000);
 		expect(Math.abs(l[0])).toBeGreaterThan(Math.abs(l[900]));
+	});
+});
+
+describe("書き出す範囲", () => {
+	it("clampRange は 0〜長さに収め、1 秒以上残す", () => {
+		expect(clampRange({ start: -5, end: 500 }, 180)).toEqual({ start: 0, end: 180 });
+		expect(clampRange({ start: 50, end: 50.2 }, 180)).toEqual({ start: 50, end: 51 });
+		expect(clampRange({ start: 179.8, end: 180 }, 180)).toEqual({ start: 179, end: 180 });
+		expect(clampRange({ start: Number.NaN, end: Number.NaN }, 120)).toEqual({ start: 0, end: 120 });
+	});
+
+	it("isWholeRange", () => {
+		expect(isWholeRange({ start: 0, end: 180 }, 180)).toBe(true);
+		expect(isWholeRange({ start: 0, end: 170 }, 180)).toBe(false);
+		expect(isWholeRange({ start: 1, end: 180 }, 180)).toBe(false);
+	});
+});
+
+describe("floatToInt16", () => {
+	it("-1〜1 を 16bit に、はみ出しは切り詰める", () => {
+		expect(Array.from(floatToInt16(new Float32Array([0, 1, -1, 2, -2, 0.5])))).toEqual([
+			0,
+			0x7fff,
+			-0x8000,
+			0x7fff,
+			-0x8000,
+			Math.round(0.5 * 0x7fff),
+		]);
+	});
+});
+
+describe("applyFades", () => {
+	it("頭は 0 から、終わりは 0 に向かって小さくする", () => {
+		const ch = new Float32Array(10).fill(1);
+		applyFades([ch], 10, 0.2, 0.5);
+		expect(ch[0]).toBe(0);
+		expect(ch[1]).toBeCloseTo(0.5, 6);
+		expect(ch[2]).toBe(1);
+		expect(ch[9]).toBe(0);
+		expect(ch[5]).toBeCloseTo(0.8, 6);
+	});
+});
+
+describe("timelinePeaks", () => {
+	it("区間ごとのいちばん大きい音", () => {
+		// 1 秒 = 4 サンプル、2 秒ぶんを 2 区間に
+		const samples = new Float32Array([0.1, -0.5, 0.2, 0, 0.9, 0, 0, -0.3]);
+		expect(Array.from(timelinePeaks(samples, 4, 0, 2, 2))).toEqual([
+			expect.closeTo(0.5, 6),
+			expect.closeTo(0.9, 6),
+		]);
+	});
+
+	it("offset 秒から始まる音は、その位置に置く (前にはみ出したぶんは捨てる)", () => {
+		const samples = new Float32Array([0.8, 0.8, 0.8, 0.8, 0.4, 0.4, 0.4, 0.4]);
+		// -1 秒から始まる歌: 0〜1 秒の区間には後半 (0.4) が入り、1〜2 秒の区間は空
+		const peaks = timelinePeaks(samples, 4, -1, 2, 2);
+		expect(peaks[0]).toBeCloseTo(0.4, 6);
+		expect(peaks[1]).toBe(0);
 	});
 });

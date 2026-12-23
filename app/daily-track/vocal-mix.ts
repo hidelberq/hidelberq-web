@@ -111,15 +111,114 @@ export function encodeWav(channels: Float32Array[], sampleRate: number): ArrayBu
 	return buffer;
 }
 
-/** 書き出すファイルの名前。「日付_曲名_with-vocal.wav」(歌だけなら _vocal) */
+export type ExportFormat = "mp3" | "wav";
+export type ExportKind = "mix" | "vocal" | "track";
+
+/** 書き出す範囲 (トラックの先頭からの秒) */
+export type ExportRange = { start: number; end: number };
+
+/** 書き出す範囲が短すぎないよう、最低これだけは残す (秒) */
+export const MIN_RANGE_SECONDS = 1;
+
+/** 範囲を 0〜duration に収め、start < end (最低 MIN_RANGE_SECONDS) にする */
+export function clampRange(range: ExportRange, duration: number): ExportRange {
+	const total = Math.max(0, duration);
+	const minLen = Math.min(MIN_RANGE_SECONDS, total);
+	let start = Number.isFinite(range.start) ? range.start : 0;
+	let end = Number.isFinite(range.end) ? range.end : total;
+	start = Math.max(0, Math.min(start, total - minLen));
+	end = Math.max(start + minLen, Math.min(end, total));
+	return { start, end };
+}
+
+/** 範囲が曲のまるごとか (ファイル名に範囲を入れるかどうか) */
+export function isWholeRange(range: ExportRange, duration: number): boolean {
+	return range.start < 0.05 && range.end > duration - 0.05;
+}
+
+/** 0 埋め 2 桁の「分分秒秒」(ファイル名用。0:30 → 0030) */
+function mmss(seconds: number): string {
+	const total = Math.max(0, Math.round(seconds));
+	const m = Math.floor(total / 60);
+	const s = total % 60;
+	return `${m.toString().padStart(2, "0")}${s.toString().padStart(2, "0")}`;
+}
+
+/**
+ * 書き出すファイルの名前。
+ * 「日付_曲名_with-vocal.mp3」(歌だけなら _vocal、歌なしで切り出しただけなら _cut)。
+ * 範囲を切ったときは「_0030-0100」(0:30〜1:00) を付ける
+ */
 export function buildVocalMixFileName(
 	date: string,
 	title: string | null | undefined,
-	kind: "mix" | "vocal",
+	kind: ExportKind,
+	format: ExportFormat = "wav",
+	range?: ExportRange | null,
 ): string {
 	const safeTitle = sanitizeTitleForFilename(title) || "daily-track";
-	const suffix = kind === "mix" ? "with-vocal" : "vocal";
-	return `${date}_${safeTitle}_${suffix}.wav`;
+	const suffix = kind === "mix" ? "with-vocal" : kind === "vocal" ? "vocal" : "cut";
+	const rangePart = range ? `_${mmss(range.start)}-${mmss(range.end)}` : "";
+	return `${date}_${safeTitle}_${suffix}${rangePart}.${format}`;
+}
+
+/** -1〜1 の波形を 16bit 整数に (mp3 エンコーダーに渡す形) */
+export function floatToInt16(samples: Float32Array): Int16Array {
+	const out = new Int16Array(samples.length);
+	for (let i = 0; i < samples.length; i++) {
+		const s = Math.max(-1, Math.min(1, samples[i]));
+		out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+	}
+	return out;
+}
+
+/**
+ * 頭と終わりをなめらかにする (その場で書き換える)。
+ * 切ったところで「プツッ」と鳴らないよう、短いフェードは必ずかける。fadeOutSeconds を長くすると終わりがフェードアウトになる
+ */
+export function applyFades(
+	channels: Float32Array[],
+	sampleRate: number,
+	fadeInSeconds: number,
+	fadeOutSeconds: number,
+): void {
+	const length = channels[0]?.length ?? 0;
+	const fadeIn = Math.min(length, Math.round(fadeInSeconds * sampleRate));
+	const fadeOut = Math.min(length, Math.round(fadeOutSeconds * sampleRate));
+	for (const ch of channels) {
+		for (let i = 0; i < fadeIn; i++) ch[i] *= i / fadeIn;
+		for (let i = 0; i < fadeOut; i++) ch[length - 1 - i] *= i / fadeOut;
+	}
+}
+
+/**
+ * 波形の表示用に、timelineSeconds を bins 個に分けた各区間のいちばん大きい音 (0〜1) を返す。
+ * samples は timeline 上の offsetSeconds から始まる (歌はトラックより前から録っているのでマイナスもある)
+ */
+export function timelinePeaks(
+	samples: Float32Array,
+	sampleRate: number,
+	offsetSeconds: number,
+	timelineSeconds: number,
+	bins: number,
+): Float32Array {
+	const out = new Float32Array(Math.max(0, bins));
+	if (bins <= 0 || timelineSeconds <= 0 || samples.length === 0) return out;
+	const binSeconds = timelineSeconds / bins;
+	// 長い曲でも重くならないよう、1 区間につき最大 256 点だけ見る
+	for (let b = 0; b < bins; b++) {
+		const from = Math.max(0, Math.floor((b * binSeconds - offsetSeconds) * sampleRate));
+		const to = Math.min(samples.length, Math.floor(((b + 1) * binSeconds - offsetSeconds) * sampleRate));
+		if (to <= from) continue;
+		const step = Math.max(1, Math.floor((to - from) / 256));
+		let peak = 0;
+		for (let i = from; i < to; i += step) {
+			const v = Math.abs(samples[i]);
+			if (v > peak) peak = v;
+		}
+		out[b] = Math.min(1, peak);
+	}
+	return out;
 }
 
 /** 秒を「m:ss」に (録音中の経過時間の表示用) */
