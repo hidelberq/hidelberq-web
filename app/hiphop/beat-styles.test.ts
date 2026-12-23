@@ -191,3 +191,36 @@ describe("曲の長さ", () => {
 		expect(randomDuration([150, 240], () => 0.9999)).toBe(240);
 	});
 });
+
+describe("#beet とタイトルの区切り", () => {
+	it("#beet (打ち間違い) と全角 ＃ も指定として読む", () => {
+		expect(splitBeatDirectives("#beet トラップ").directive?.presetId).toBe("trap");
+		expect(splitBeatDirectives("＃beat ローファイ").directive?.presetId).toBe("lofi");
+		expect(splitBeatDirectives("#beets トラップ").directive).toBeNull();
+	});
+
+	it("括弧で括ったタイトルの後ろは曲調の指定として読む", () => {
+		const d = parseDirectiveText("タイトル:「chatting organ」 シニカル funk trap");
+		expect(d.title).toBe("chatting organ");
+		expect(d.presetId).toBe("trap");
+		expect(d.hint).toBe("シニカル funk trap");
+	});
+
+	it("/ や 、 で区切ったタイトルも読める", () => {
+		const a = parseDirectiveText("タイトル: chatting organ / シニカル funk trap");
+		expect(a.title).toBe("chatting organ");
+		expect(a.hint).toBe("シニカル funk trap");
+		const b = parseDirectiveText("タイトル: 熱海富士、dub trap reggae");
+		expect(b.title).toBe("熱海富士");
+		expect(b.presetId).toBe("trap");
+	});
+
+	it("区切りが無ければタイトルは行末まで (曲調は前に書く)", () => {
+		const d = parseDirectiveText("シニカル funk trap タイトル: chatting organ");
+		expect(d.title).toBe("chatting organ");
+		expect(d.presetId).toBe("trap");
+		expect(parseDirectiveText("タイトル: chatting organ シニカル funk trap").title).toBe(
+			"chatting organ シニカル funk trap",
+		);
+	});
+});

@@ -120,6 +120,9 @@ export function TrackDetailPage({ data }: { data: TrackDetailData }) {
 									>
 										<span className="min-w-0 truncate text-purple-100/90">
 											{take.title || "Untitled Track"}
+											{take.requestedBy && (
+												<span className="ml-2 text-[11px] text-purple-300/60">@{take.requestedBy}</span>
+											)}
 										</span>
 										<span className="flex flex-shrink-0 items-center gap-2 text-[11px] text-purple-300/60">
 											{take.isActive && (

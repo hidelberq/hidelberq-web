@@ -15,6 +15,8 @@ export type PublicTrack = Omit<AudioTrack, "takeId"> & {
 	takeId: number | null;
 	/** その日に使っている曲か (false なら同じ日の別テイク) */
 	isActive: boolean;
+	/** ほかのメンバーの #beat から作った曲なら、その人の @名前 */
+	requestedBy?: string | null;
 };
 
 /** 再生・ダウンロードでテイクを指定するか。使っている曲は日付の URL のまま (ほかのページのプレイリストと揃える) */
@@ -168,7 +170,7 @@ export function TrackCard({
 						)}
 					</div>
 					<span className="text-[10px] uppercase tracking-wider text-purple-300/50 bg-purple-500/10 px-2 py-0.5 rounded">
-						{track.source === "diary" ? "from diary" : track.source === "weather" ? "from weather" : "manual"}
+						{sourceLabel(track)}
 					</span>
 				</div>
 				{linkToDetail ? (
@@ -252,4 +254,18 @@ export function TrackCard({
 			</div>
 		</div>
 	);
+}
+
+/** 曲のもとになったもの (日記・天気・リクエストなど) の表示 */
+function sourceLabel(track: PublicTrack): string {
+	switch (track.source) {
+		case "diary":
+			return "from diary";
+		case "weather":
+			return "from weather";
+		case "request":
+			return track.requestedBy ? `request by @${track.requestedBy}` : "request";
+		default:
+			return "manual";
+	}
 }

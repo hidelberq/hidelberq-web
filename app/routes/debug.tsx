@@ -210,6 +210,7 @@ export async function loader({ context }: Route.LoaderArgs) {
 				duration: t.duration,
 				r2Key: t.r2Key,
 				sunoTaskId: t.sunoTaskId,
+				requestedBy: t.requestedBy,
 				createdAt: t.createdAt ? t.createdAt.toISOString() : null,
 			})),
 			count: trackCount?.count ?? 0,

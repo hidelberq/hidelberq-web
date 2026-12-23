@@ -44,11 +44,12 @@ export function BeatGuide({
 				<p>
 					WorkFlowz の日記 (@hidelberq の下ならどの階層でも) に、行の先頭が{" "}
 					<code className="text-amber-300">#beat</code> (または{" "}
-					<code className="text-amber-300">#ビート</code>) の行を書くと、翌朝のトラックの曲調を指定できます。
+					<code className="text-amber-300">#ビート</code>、打ち間違いの <code className="text-amber-300">#beet</code> も可) の行を書くと、翌朝のトラックの曲調を指定できます。
+					ほかのメンバーの日記に <code>#beat</code> 行があれば、その人のぶんも 1 日 1 曲 (全体で 3 人まで) 作り、その日の別テイクとして残します。
 					書かなければ下の候補からランダムに選ばれます (前日と同じ曲調は避けます)。
 				</p>
 				<p>
-					曲調の呼び名・<code>90bpm</code>・長さ (<code>3分</code> / <code>2分30秒</code> / <code>200秒</code>)・<code>タイトル:〇〇</code> を書けます。
+					曲調の呼び名・<code>90bpm</code>・長さ (<code>3分</code> / <code>2分30秒</code> / <code>200秒</code>)・<code>タイトル:〇〇</code> を書けます。タイトルの後ろに曲調を続けるときは <code>タイトル:「〇〇」</code> と括るか <code>/</code> で区切ってください (区切らないと行末までがタイトルになります)。
 					長さを書かなければ曲調ごとの範囲 (既定 {DEFAULT_DURATION_RANGE[0]}〜{DEFAULT_DURATION_RANGE[1]} 秒) からランダムです。それ以外の言葉 (「ピアノ多めで」など) も雰囲気の指定として使います。
 					<code>#beat</code> の行は日記本文から外すので、ヒーロー画像や公開ページの日記には出ません。行の途中の <code>#beat</code> は指定になりません。
 				</p>

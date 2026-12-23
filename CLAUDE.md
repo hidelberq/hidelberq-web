@@ -203,7 +203,7 @@ export async function loader({ context }: Route.LoaderArgs) {
 - `WORKFLOWZ_DIARY_NODE_ID`: WorkFlowz の「📕 日記」ノードのフル UUID
 - `WORKFLOWZ_BASE_URL` (任意): 省略時は `https://workflowz.nw-union.net`
 
-Hiphop トラックの曲調は `app/hiphop/beat-styles.ts` の候補 (Hiphop のサブジャンル・BPM・楽器) からランダムに選ぶ。日記の行頭に `#beat トラップ 140bpm タイトル:〇〇` のように書くと曲調を指定でき、`#beat` 行は日記本文から外してプロンプトや公開ページに混ぜない (書き方は /debug の Hiphop タブに説明あり)。
+Hiphop トラックの曲調は `app/hiphop/beat-styles.ts` の候補 (Hiphop のサブジャンル・BPM・楽器) からランダムに選ぶ。日記の行頭に `#beat トラップ 140bpm タイトル:〇〇` のように書くと曲調を指定でき、`#beat` 行は日記本文から外してプロンプトや公開ページに混ぜない (書き方は /debug の Hiphop タブに説明あり)。`#beet` (打ち間違い) も受け付ける。ほかのメンバーの日記に `#beat` 行があれば、その人のぶんも 1 人 1 日 1 曲 (全体で 3 人まで) 作り、`requested_by` 付きのテイクとして残す (その人の日記の本文は使わない)。
 
 Daily Hiphop Track の公開ページ (一覧・詳細・埋め込み・OGP) には日記の中身 (`diaryContent`) やプロンプトを出さない。loader で列を選んで読み出し、クライアントに送らない。
 

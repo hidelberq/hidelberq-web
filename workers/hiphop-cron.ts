@@ -2,8 +2,8 @@ import { type GenerateContentResponse, GoogleGenAI } from "@google/genai";
 import { drizzle } from "drizzle-orm/d1";
 import { hiphopTrackTakes, hiphopTracks } from "../app/db/schema";
 import { and, desc, eq, ne } from "drizzle-orm";
-import { fetchDiary } from "./workflowz";
-import { activateTake, archiveActiveTrack, storeTake } from "./hiphop-takes";
+import { type DiaryEntry, fetchDiaryEntries } from "./workflowz";
+import { activateTake, archiveActiveTrack, hasMemberRequestTake, storeTake } from "./hiphop-takes";
 import {
 	type BeatDirective,
 	type BeatSelection,
@@ -351,14 +351,16 @@ async function buildTrackPrompt(
 	ai: GoogleGenAI,
 	content: string,
 	dateStr: string,
-	source: "diary" | "weather",
+	source: "diary" | "weather" | "request",
 	selection: BeatSelection,
 	directive: BeatDirective | null,
 ): Promise<{ style: string; title: string; prompt: string }> {
 	const context =
 		source === "diary"
 			? `以下は ${dateStr} の日記です:\n${content}`
-			: `以下は ${dateStr} の天気情報です:\n${content}`;
+			: source === "weather"
+				? `以下は ${dateStr} の天気情報です:\n${content}`
+				: `以下は ${dateStr} の曲へのリクエストです:\n${content}`;
 	const hintLine = directive?.hint
 		? `\n- 作者からの指定: 「${directive.hint}」。これを英語の Suno 向けスタイルタグに直して hint に入れる（曲調の指定と矛盾しない範囲で）`
 		: "\n- 作者からの指定は無いので hint は空文字";
@@ -479,10 +481,136 @@ async function saveGeneratedTracks(
 	}
 }
 
+// --- ほかのメンバーの #beat ---
+
+const OWNER_HANDLE = "hidelberq";
+// ほかのメンバーの #beat から作る曲の 1 日の上限 (1 曲 12 クレジットほど使うため)
+const MAX_MEMBER_REQUESTS_PER_DAY = 3;
+
+/**
+ * ほかのメンバーの日記の #beat 行から曲を作り、テイクとして保存する (その日に使う曲は切り替えない)。
+ * 公開ページに出るので、その人の日記の本文は使わず・保存せず、#beat 行の指定だけで作る。
+ * 1 人 1 日 1 回まで (同じ日に生成し直してもクレジットを使い直さない)。
+ */
+async function generateMemberRequestTrack(
+	env: Env,
+	ai: GoogleGenAI,
+	db: ReturnType<typeof drizzle>,
+	sunoApiKey: string,
+	todayDate: string,
+	handle: string,
+	directive: BeatDirective,
+): Promise<string> {
+	if (await hasMemberRequestTake(db, todayDate, handle)) {
+		return `@${handle}: 作成済みのためスキップ`;
+	}
+	const selection = selectBeat(directive);
+	const { style, title, prompt } = await buildTrackPrompt(
+		ai,
+		`@${handle} さんの指定: ${directive.raw}`,
+		todayDate,
+		"request",
+		selection,
+		directive,
+	);
+	console.log(`Member request @${handle}: ${selection.preset.id}, ${style}, ${title}`);
+	const taskId = await generateSunoTrack(sunoApiKey, style, title, selection.durationSeconds);
+	console.log(`Suno task created for @${handle}: ${taskId}`);
+	const tracks = await pollSunoTask(sunoApiKey, taskId);
+	const promptRecord = JSON.stringify({
+		...(JSON.parse(prompt) as Record<string, unknown>),
+		model: SUNO_MODEL,
+		requestedBy: handle,
+	});
+	for (const track of tracks) {
+		const audio = await downloadAudio(track.audioUrl);
+		await storeTake(env, db, {
+			date: todayDate,
+			audio,
+			backupUrl: track.audioUrl,
+			title: track.title || title,
+			prompt: promptRecord,
+			style,
+			duration: Math.round(track.duration),
+			diaryContent: null,
+			source: "request",
+			sunoTaskId: taskId,
+			sunoAudioId: track.id || null,
+			requestedBy: handle,
+		});
+	}
+	return `@${handle}: ${selection.preset.label} - ${title} (${tracks.length} 曲)`;
+}
+
+/** ほかのメンバーの #beat 指定を集める (上限つき) */
+function collectMemberDirectives(entries: DiaryEntry[]): Array<{ handle: string; directive: BeatDirective }> {
+	const requests: Array<{ handle: string; directive: BeatDirective }> = [];
+	for (const entry of entries) {
+		if (entry.handle === OWNER_HANDLE) continue;
+		const { directive } = splitBeatDirectives(entry.text);
+		if (directive) requests.push({ handle: entry.handle, directive });
+	}
+	if (requests.length > MAX_MEMBER_REQUESTS_PER_DAY) {
+		console.log(
+			`Member requests limited: ${requests.map((r) => r.handle).join(", ")} → first ${MAX_MEMBER_REQUESTS_PER_DAY}`,
+		);
+	}
+	return requests.slice(0, MAX_MEMBER_REQUESTS_PER_DAY);
+}
+
 // --- メイン ---
 
+/**
+ * 毎朝の Hiphop トラック生成。
+ * - hidelberq の日記 (無ければ天気) から 1 回生成し、その日に使う曲にする
+ * - ほかのメンバーの日記に #beat 行があれば、その人のぶんも作ってテイクとして残す
+ */
 export async function generateHiphopTrack(
 	env: Env,
+): Promise<string | null> {
+	const sunoApiKey = env.SUNO_API_KEY;
+	const geminiApiKey = env.GEMINI_API_KEY;
+	if (!sunoApiKey || !geminiApiKey) {
+		return generateOwnerTrack(env, []);
+	}
+	const ai = new GoogleGenAI({ apiKey: geminiApiKey });
+	const db = drizzle(env.DB);
+	const entries = await fetchDiaryEntries(env, getYesterdayJST());
+
+	let ownerResult: string | null = null;
+	let ownerError: unknown = null;
+	try {
+		ownerResult = await generateOwnerTrack(env, entries);
+	} catch (e) {
+		ownerError = e;
+	}
+
+	// ほかのメンバーのぶんは並べて作る (どれかが失敗しても、ほかは残す)
+	const todayDate = getTodayJST();
+	const requests = collectMemberDirectives(entries);
+	const memberResults = await Promise.allSettled(
+		requests.map(({ handle, directive }) =>
+			generateMemberRequestTrack(env, ai, db, sunoApiKey, todayDate, handle, directive),
+		),
+	);
+	const memberLines = memberResults.map((r, i) =>
+		r.status === "fulfilled"
+			? r.value
+			: `@${requests[i].handle}: 失敗 (${r.reason instanceof Error ? r.reason.message : String(r.reason)})`,
+	);
+	const memberSummary = memberLines.length > 0 ? ` / リクエスト: ${memberLines.join(", ")}` : "";
+
+	if (ownerError) {
+		const message = ownerError instanceof Error ? ownerError.message : String(ownerError);
+		throw new Error(`${message}${memberSummary}`);
+	}
+	return ownerResult === null ? null : `${ownerResult}${memberSummary}`;
+}
+
+/** hidelberq の日記 (無ければ天気) から曲を作り、その日に使う曲にする */
+async function generateOwnerTrack(
+	env: Env,
+	entries: DiaryEntry[],
 ): Promise<string | null> {
 	const sunoApiKey = env.SUNO_API_KEY;
 	if (!sunoApiKey) {
@@ -507,8 +635,8 @@ export async function generateHiphopTrack(
 		`Generating hiphop track for today ${todayDate} based on yesterday ${yesterdayDate}`,
 	);
 
-	// 1. WorkFlowz から昨日の日記を取得し、曲の指定 (#beat 行) と本文に分ける
-	const rawDiary = await fetchDiary(env, yesterdayDate);
+	// 1. 昨日の hidelberq の日記を、曲の指定 (#beat 行) と本文に分ける
+	const rawDiary = entries.find((e) => e.handle === OWNER_HANDLE)?.text ?? null;
 	const { diary, directive } = splitBeatDirectives(rawDiary ?? "");
 	const diaryContent = diary || null;
 	let source: "diary" | "weather" = "diary";
