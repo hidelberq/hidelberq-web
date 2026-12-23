@@ -213,12 +213,34 @@ describe("タイトルの区切り", () => {
 		expect(b.presetId).toBe("trap");
 	});
 
-	it("区切りが無ければタイトルは行末まで (曲調は前に書く)", () => {
+	it("曲調を「タイトル:」より前に書いてもよい", () => {
 		const d = parseDirectiveText("シニカル funk trap タイトル: chatting organ");
 		expect(d.title).toBe("chatting organ");
 		expect(d.presetId).toBe("trap");
-		expect(parseDirectiveText("タイトル: chatting organ シニカル funk trap").title).toBe(
-			"chatting organ シニカル funk trap",
-		);
+	});
+
+	it("区切りが無ければ、ジャンル・雰囲気の言葉を曲調に回して残りをタイトルにする", () => {
+		const a = parseDirectiveText("タイトル: 熱海富士 dub   trap reggae 静岡場所");
+		expect(a.title).toBe("熱海富士 静岡場所");
+		expect(a.hint).toBe("dub trap reggae");
+		expect(a.presetId).toBe("trap");
+
+		const b = parseDirectiveText("タイトル: chatting organ シニカル funk trap");
+		expect(b.title).toBe("chatting organ");
+		expect(b.hint).toBe("シニカル funk trap");
+	});
+
+	it("2 語の呼び名や BPM・長さもタイトルから外す", () => {
+		const d = parseDirectiveText("タイトル: 冬の朝 boom bap 90bpm 3分");
+		expect(d.title).toBe("冬の朝");
+		expect(d.presetId).toBe("boombap");
+		expect(d.bpm).toBe(90);
+		expect(d.durationSeconds).toBe(180);
+	});
+
+	it("全部が曲調の言葉ならタイトルは自動", () => {
+		const d = parseDirectiveText("タイトル: dub trap");
+		expect(d.title).toBeNull();
+		expect(d.presetId).toBe("trap");
 	});
 });

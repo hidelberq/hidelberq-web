@@ -225,7 +225,8 @@ const TITLE_SEPARATOR = /\s+[/／|｜]\s*|[/／|｜、，,]\s*/;
  * 「タイトル:」から後ろを読み、タイトルと残り (曲調などの指定) に分ける。
  * - 「」『』"" で括ればその中だけ: タイトル:「chatting organ」 シニカル funk trap
  * - / | 、 , で区切ればその手前まで: タイトル: chatting organ / シニカル funk trap
- * - どちらも無ければ行末まで (曲調は「タイトル:」より前に書く)
+ * - どちらも無ければ、ジャンル・雰囲気の言葉を曲調に回して残りをタイトルにする
+ *   (タイトル: 熱海富士 dub trap reggae 静岡場所 → タイトル「熱海富士 静岡場所」)
  */
 function splitTitle(afterLabel: string): { title: string; rest: string } {
 	const text = afterLabel.trim();
@@ -240,7 +241,54 @@ function splitTitle(afterLabel: string): { title: string; rest: string } {
 	if (sep && sep.index !== undefined && sep.index > 0) {
 		return { title: text.slice(0, sep.index).trim(), rest: text.slice(sep.index + sep[0].length).trim() };
 	}
-	return { title: text, rest: "" };
+	// 区切りが無ければ、ジャンル・雰囲気の言葉と BPM・長さは曲調の指定に回し、残りをタイトルにする
+	return splitTitleWords(text);
+}
+
+/**
+ * 曲調の指定として扱う言葉 (タイトルに混ざっていたら曲調側に回す)。
+ * 曲調の候補の呼び名に加え、Hiphop と混ぜやすいジャンル・雰囲気の言葉。楽器名はタイトルに使われやすいので入れない
+ */
+const STYLE_WORDS = [
+	"hiphop", "hip-hop", "ヒップホップ", "rap", "ラップ",
+	"dub", "ダブ", "reggae", "レゲエ", "dancehall", "ダンスホール",
+	"funk", "ファンク", "soul", "r&b", "rnb", "gospel", "ゴスペル", "blues", "ブルース",
+	"house", "ハウス", "techno", "テクノ", "edm", "dubstep", "grime", "garage", "dnb", "jungle", "breakbeat",
+	"disco", "ディスコ", "pop", "ポップ", "rock", "ロック", "punk", "パンク", "metal", "メタル",
+	"ambient", "アンビエント", "afrobeat", "afrobeats", "amapiano", "bossa", "bossanova", "ボサノバ", "samba",
+	"cynical", "シニカル", "dark", "ダーク", "mellow", "メロウ", "chill", "チル", "groovy", "グルーヴィー",
+	"bouncy", "aggressive", "dreamy", "nostalgic", "エモい",
+];
+
+function isStyleWord(word: string): boolean {
+	const w = normalize(word);
+	if (!w) return false;
+	if (BPM_PATTERN.test(word) || DURATION_PATTERNS.some(({ pattern }) => pattern.test(word))) return true;
+	if (STYLE_WORDS.some((sw) => normalize(sw) === w)) return true;
+	return BEAT_PRESETS.some((p) => p.aliases.some((a) => normalize(a) === w));
+}
+
+/**
+ * 区切りの無いタイトル部分を、空白で区切った言葉ごとにタイトルと曲調に分ける。
+ * 例: 「熱海富士 dub trap reggae 静岡場所」→ タイトル「熱海富士 静岡場所」、曲調「dub trap reggae」
+ * 2 語の呼び名 (boom bap など) もまとめて曲調に回す
+ */
+function splitTitleWords(text: string): { title: string; rest: string } {
+	const words = text.split(/\s+/).filter(Boolean);
+	const titleWords: string[] = [];
+	const styleWords: string[] = [];
+	for (let i = 0; i < words.length; i++) {
+		const pair = i + 1 < words.length ? `${words[i]} ${words[i + 1]}` : null;
+		if (pair && isStyleWord(pair)) {
+			styleWords.push(pair);
+			i++;
+		} else if (isStyleWord(words[i])) {
+			styleWords.push(words[i]);
+		} else {
+			titleWords.push(words[i]);
+		}
+	}
+	return { title: titleWords.join(" "), rest: styleWords.join(" ") };
 }
 const BPM_PATTERN = /(\d{2,3})\s*bpm/i;
 // 長さ: 「3分」「2分30秒」「200秒」「3:30」

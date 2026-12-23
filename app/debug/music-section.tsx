@@ -634,6 +634,21 @@ function TakeList({ takes, activeR2Key }: { takes: TakeEntry[]; activeR2Key: str
 								</a>
 							</div>
 							{take.style && <p className="mt-1 text-gray-600 truncate">Style: {take.style}</p>}
+							{take.requestedBy && (
+								<selectFetcher.Form method="post" className="mt-1">
+									<input type="hidden" name="intent" value="regenerate-member-request" />
+									<input type="hidden" name="date" value={take.date} />
+									<input type="hidden" name="handle" value={take.requestedBy} />
+									<button
+										type="submit"
+										disabled={isSelecting}
+										className="text-[10px] text-amber-400 hover:text-amber-300 px-2 py-0.5 rounded border border-amber-500/30 disabled:opacity-50"
+										title="前日の日記の #beat 行を読み直して作ります。12 クレジットほど使います"
+									>
+										@{take.requestedBy} の #beat から作り直す（クレジットを使います）
+									</button>
+								</selectFetcher.Form>
+							)}
 							{take.createdAt && (
 								<p className="text-[10px] text-gray-700">
 									作成: {new Date(take.createdAt).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}

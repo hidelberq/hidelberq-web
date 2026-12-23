@@ -2,7 +2,7 @@ import { type GenerateContentResponse, GoogleGenAI } from "@google/genai";
 import { drizzle } from "drizzle-orm/d1";
 import { hiphopTrackTakes, hiphopTracks } from "../app/db/schema";
 import { and, desc, eq, ne } from "drizzle-orm";
-import { type DiaryEntry, fetchDiaryEntries } from "./workflowz";
+import { type DiaryEntry, fetchDiaryEntries, fetchDiaryEntriesFromWorkflowz } from "./workflowz";
 import { activateTake, archiveActiveTrack, hasMemberRequestTake, storeTake } from "./hiphop-takes";
 import {
 	type BeatDirective,
@@ -361,6 +361,9 @@ async function buildTrackPrompt(
 			: source === "weather"
 				? `以下は ${dateStr} の天気情報です:\n${content}`
 				: `以下は ${dateStr} の曲へのリクエストです:\n${content}`;
+	const titleLine = directive?.title
+		? `\n- 曲のタイトルは「${directive.title}」に決まっている。タイトルの情景やテーマも mood に反映する（title にはこのタイトルをそのまま入れる）`
+		: "";
 	const hintLine = directive?.hint
 		? `\n- 作者からの指定: 「${directive.hint}」。これを英語の Suno 向けスタイルタグに直して hint に入れる（曲調の指定と矛盾しない範囲で）`
 		: "\n- 作者からの指定は無いので hint は空文字";
@@ -375,7 +378,7 @@ async function buildTrackPrompt(
 - 楽器: ${selection.instruments.join(", ")}
 
 要件:
-- mood: 日記/天気の気分やテーマを表す英語の言葉を 2〜4 個、カンマ区切り（ジャンル名・BPM・アーティスト名は入れない）${hintLine}
+- mood: 日記/天気の気分やテーマを表す英語の言葉を 2〜4 個、カンマ区切り（ジャンル名・BPM・アーティスト名は入れない）${titleLine}${hintLine}
 - title: 日本語で、日記の内容を反映した短いもの（10文字以内）
 - JSON形式のみを出力（説明不要）
 
@@ -500,8 +503,9 @@ async function generateMemberRequestTrack(
 	todayDate: string,
 	handle: string,
 	directive: BeatDirective,
+	force = false,
 ): Promise<string> {
-	if (await hasMemberRequestTake(db, todayDate, handle)) {
+	if (!force && (await hasMemberRequestTake(db, todayDate, handle))) {
 		return `@${handle}: 作成済みのためスキップ`;
 	}
 	const selection = selectBeat(directive);
@@ -843,4 +847,47 @@ export async function importSunoTaskTakes(
 		return `${targetDate}: このタスクの曲はすでに取り込み済みです`;
 	}
 	return `${targetDate} に ${imported.length} 曲をテイクとして取り込みました (${imported.join(", ")})。「これを使う」で切り替えられます`;
+}
+
+/** YYYY-MM-DD の前日 */
+function previousDate(date: string): string {
+	const d = new Date(`${date}T00:00:00Z`);
+	d.setUTCDate(d.getUTCDate() - 1);
+	return d.toISOString().slice(0, 10);
+}
+
+/**
+ * メンバーの #beat から、指定した日の曲を作り直す (デバッグ用)。
+ * その日の曲は前日の日記から作るので、前日の日記の #beat 行を読み直す。前に作った曲はテイクとして残る。
+ */
+export async function regenerateMemberRequest(
+	env: Env,
+	trackDate: string,
+	handle: string,
+): Promise<string> {
+	const sunoApiKey = env.SUNO_API_KEY;
+	const geminiApiKey = env.GEMINI_API_KEY;
+	if (!sunoApiKey || !geminiApiKey) {
+		throw new Error("SUNO_API_KEY / GEMINI_API_KEY が設定されていません");
+	}
+	const diaryDate = previousDate(trackDate);
+	const entries = await fetchDiaryEntriesFromWorkflowz(env, diaryDate);
+	const entry = entries.find((e) => e.handle === handle);
+	const directive = entry ? splitBeatDirectives(entry.text).directive : null;
+	if (!directive) {
+		throw new Error(`${diaryDate} の @${handle} の日記に #beat 行がありません`);
+	}
+	const ai = new GoogleGenAI({ apiKey: geminiApiKey });
+	const db = drizzle(env.DB);
+	const result = await generateMemberRequestTrack(
+		env,
+		ai,
+		db,
+		sunoApiKey,
+		trackDate,
+		handle,
+		directive,
+		true,
+	);
+	return `${trackDate} の曲を作り直しました: ${result}`;
 }
