@@ -192,11 +192,9 @@ describe("曲の長さ", () => {
 	});
 });
 
-describe("#beet とタイトルの区切り", () => {
-	it("#beet (打ち間違い) と全角 ＃ も指定として読む", () => {
-		expect(splitBeatDirectives("#beet トラップ").directive?.presetId).toBe("trap");
-		expect(splitBeatDirectives("＃beat ローファイ").directive?.presetId).toBe("lofi");
-		expect(splitBeatDirectives("#beets トラップ").directive).toBeNull();
+describe("タイトルの区切り", () => {
+	it("#beet は指定として読まない (#beat だけ)", () => {
+		expect(splitBeatDirectives("#beet トラップ").directive).toBeNull();
 	});
 
 	it("括弧で括ったタイトルの後ろは曲調の指定として読む", () => {

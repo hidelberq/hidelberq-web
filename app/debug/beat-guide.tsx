@@ -44,7 +44,7 @@ export function BeatGuide({
 				<p>
 					WorkFlowz の日記 (@hidelberq の下ならどの階層でも) に、行の先頭が{" "}
 					<code className="text-amber-300">#beat</code> (または{" "}
-					<code className="text-amber-300">#ビート</code>、打ち間違いの <code className="text-amber-300">#beet</code> も可) の行を書くと、翌朝のトラックの曲調を指定できます。
+					<code className="text-amber-300">#ビート</code>) の行を書くと、翌朝のトラックの曲調を指定できます。
 					ほかのメンバーの日記に <code>#beat</code> 行があれば、その人のぶんも 1 日 1 曲 (全体で 3 人まで) 作り、その日の別テイクとして残します。
 					書かなければ下の候補からランダムに選ばれます (前日と同じ曲調は避けます)。
 				</p>

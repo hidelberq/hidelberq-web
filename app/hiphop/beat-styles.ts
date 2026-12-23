@@ -213,11 +213,8 @@ export const DIRECTIVE_DURATION_RANGE: [number, number] = [60, 360];
 /** 「おまかせ」を表す言葉。これだけ書かれていたらランダムのまま */
 const RANDOM_WORDS = ["random", "ランダム", "おまかせ", "お任せ"];
 
-/**
- * 日記の 1 行が曲の指定行か。行頭の `#beat` / `#beet` (打ち間違い) / `#ビート` を受け付ける
- * (全角の ＃ も可)。`#beats` のように後ろに文字が続くものは対象外
- */
-const DIRECTIVE_LINE = /^\s*[#＃](?:beat|beet|ビート)(?=$|[\s:：])[:：]?\s*(.*)$/i;
+/** 日記の 1 行が曲の指定行か (行頭の `#beat` / `#ビート` だけ。`#beats` などは対象外) */
+const DIRECTIVE_LINE = /^\s*#(?:beat|ビート)(?=$|[\s:：])[:：]?\s*(.*)$/i;
 const TITLE_LABEL = /(?:タイトル|title)\s*[:：]\s*/i;
 // タイトルを括る記号 (開き → 閉じ)
 const TITLE_QUOTES: Record<string, string> = { "「": "」", "『": "』", '"': '"', "“": "”" };
