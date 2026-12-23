@@ -13,7 +13,8 @@
  *
  * 手順:
  * 1. 日記ノードの直下 (`mode=children`) から対象日の日付ノードを探す
- * 2. 日付ノードの部分木 (`mode=subtree`) を取得し、`@hidelberq` の行の子孫を日記として組み立てる
+ * 2. 日付ノードの部分木 (`mode=subtree`) を取得し、`@メンバー` の行ごとに子孫を日記として組み立てる
+ *    (ふだん使うのは `@hidelberq` の日記。ほかのメンバーの日記は Hiphop トラックの #beat 指定を読むだけに使う)
  */
 
 const DEFAULT_BASE_URL = "https://workflowz.nw-union.net";
@@ -106,11 +107,6 @@ export function extractDateFromContent(content: string): string | null {
 	return null;
 }
 
-/** 見出しに `@hidelberq` のメンションがあるか (`@hidelberq2` のような別名は除く) */
-function hasMention(content: string): boolean {
-	return new RegExp(`(^|[^A-Za-z0-9_])@${MENTION}(?![A-Za-z0-9_])`).test(content);
-}
-
 /** WorkFlowz の記法を外して、プロンプト用の素のテキストにする */
 function toPlainText(text: string): string {
 	return text
@@ -141,14 +137,27 @@ function renderDescendants(
 	return lines;
 }
 
+/** 日記の 1 人ぶん (日付ノードの直下の @メンバー の行と、その子孫) */
+export interface DiaryEntry {
+	/** @ を除いたメンバー名 (例: hidelberq) */
+	handle: string;
+	text: string;
+}
+
+/** メンバー行の見出しから @名前 を取り出す */
+function extractHandle(content: string): string | null {
+	const m = content.match(/(?:^|[^A-Za-z0-9_])@([A-Za-z0-9_]+)/);
+	return m ? m[1] : null;
+}
+
 /**
- * 指定日 (YYYY-MM-DD) の hidelberq の日記を WorkFlowz から取得する。
- * 日記が無ければ null。設定不足や API エラーは例外を投げる。
+ * 指定日 (YYYY-MM-DD) の日記を、メンバーごとに WorkFlowz から取得する。
+ * 日付ノードが無ければ空配列。設定不足や API エラーは例外を投げる。
  */
-export async function fetchDiaryFromWorkflowz(
+export async function fetchDiaryEntriesFromWorkflowz(
 	env: Env,
 	targetDate: string,
-): Promise<string | null> {
+): Promise<DiaryEntry[]> {
 	const config = getConfig(env);
 	if (!config) {
 		throw new Error(
@@ -161,7 +170,7 @@ export async function fetchDiaryFromWorkflowz(
 	const dateNode = dateNodes.find((n) => extractDateFromContent(n.content) === targetDate);
 	if (!dateNode) {
 		console.log(`No diary entry found for ${targetDate}`);
-		return null;
+		return [];
 	}
 	console.log(`Found diary node for ${targetDate}: ${dateNode.id}`);
 
@@ -178,19 +187,32 @@ export async function fetchDiaryFromWorkflowz(
 		list.sort((a, b) => a.sortOrder - b.sortOrder);
 	}
 
-	const mentionNode = (childrenOf.get(dateNode.id) ?? []).find((n) => hasMention(n.content));
-	if (!mentionNode) {
-		console.log(`No @${MENTION} mention found for ${targetDate}`);
-		return null;
+	const entries: DiaryEntry[] = [];
+	for (const node of childrenOf.get(dateNode.id) ?? []) {
+		const handle = extractHandle(node.content);
+		if (!handle) continue;
+		const text = renderDescendants(node.id, childrenOf).join("\n").trim();
+		if (text) entries.push({ handle, text });
 	}
+	return entries;
+}
 
-	const diaryText = renderDescendants(mentionNode.id, childrenOf).join("\n").trim();
-	if (!diaryText) {
-		console.log(`@${MENTION} mention for ${targetDate} has no diary entries`);
+/**
+ * 指定日 (YYYY-MM-DD) の hidelberq の日記を WorkFlowz から取得する。
+ * 日記が無ければ null。設定不足や API エラーは例外を投げる。
+ */
+export async function fetchDiaryFromWorkflowz(
+	env: Env,
+	targetDate: string,
+): Promise<string | null> {
+	const entries = await fetchDiaryEntriesFromWorkflowz(env, targetDate);
+	const entry = entries.find((e) => e.handle === MENTION);
+	if (!entry) {
+		console.log(`No @${MENTION} diary for ${targetDate}`);
 		return null;
 	}
-	console.log(`Diary content for ${targetDate} (${diaryText.length} chars)`);
-	return diaryText;
+	console.log(`Diary content for ${targetDate} (${entry.text.length} chars)`);
+	return entry.text;
 }
 
 /**
@@ -206,5 +228,21 @@ export async function fetchDiary(env: Env, targetDate: string): Promise<string |
 	} catch (e) {
 		console.error("Failed to fetch diary from WorkFlowz:", e);
 		return null;
+	}
+}
+
+/**
+ * Cron 用: 全員ぶんの日記。設定が無い・取得に失敗したときは空配列
+ */
+export async function fetchDiaryEntries(env: Env, targetDate: string): Promise<DiaryEntry[]> {
+	if (!isWorkflowzConfigured(env)) {
+		console.log("WorkFlowz is not configured, skipping diary fetch");
+		return [];
+	}
+	try {
+		return await fetchDiaryEntriesFromWorkflowz(env, targetDate);
+	} catch (e) {
+		console.error("Failed to fetch diary from WorkFlowz:", e);
+		return [];
 	}
 }

@@ -26,6 +26,8 @@ export interface NewTakeInput {
 	source: string;
 	sunoTaskId: string | null;
 	sunoAudioId: string | null;
+	/** ほかのメンバーの #beat から作った曲なら、その人の @名前 */
+	requestedBy?: string | null;
 }
 
 /**
@@ -89,6 +91,7 @@ export async function storeTake(env: Env, db: Db, input: NewTakeInput): Promise<
 			source: input.source,
 			sunoTaskId: input.sunoTaskId,
 			sunoAudioId: input.sunoAudioId,
+			requestedBy: input.requestedBy ?? null,
 		})
 		.returning();
 	console.log(`Saved take ${take.id} to R2: ${r2Key}`);
@@ -162,6 +165,16 @@ export async function isTakeFile(db: Db, r2Key: string): Promise<boolean> {
 		.select({ id: hiphopTrackTakes.id })
 		.from(hiphopTrackTakes)
 		.where(eq(hiphopTrackTakes.r2Key, r2Key))
+		.limit(1);
+	return Boolean(take);
+}
+
+/** その日、そのメンバーの #beat から作った曲がもうあるか (1 人 1 日 1 回にするため) */
+export async function hasMemberRequestTake(db: Db, date: string, handle: string): Promise<boolean> {
+	const [take] = await db
+		.select({ id: hiphopTrackTakes.id })
+		.from(hiphopTrackTakes)
+		.where(and(eq(hiphopTrackTakes.date, date), eq(hiphopTrackTakes.requestedBy, handle)))
 		.limit(1);
 	return Boolean(take);
 }

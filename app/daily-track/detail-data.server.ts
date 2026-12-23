@@ -47,6 +47,7 @@ export async function loadTrackDetail(
 				duration: hiphopTrackTakes.duration,
 				source: hiphopTrackTakes.source,
 				r2Key: hiphopTrackTakes.r2Key,
+				requestedBy: hiphopTrackTakes.requestedBy,
 			})
 			.from(hiphopTrackTakes)
 			.where(eq(hiphopTrackTakes.date, date))
@@ -84,6 +85,10 @@ export async function loadTrackDetail(
 		takeId: rowTakeId,
 		isActive: row.r2Key ? activeKeys.has(row.r2Key) : false,
 		r2Key: row.r2Key,
+		requestedBy:
+			"requestedBy" in row
+				? row.requestedBy
+				: (takes.find((t) => t.r2Key === row.r2Key)?.requestedBy ?? null),
 	});
 
 	let shown: Array<PublicTrack & { r2Key: string | null }>;
@@ -113,6 +118,7 @@ export async function loadTrackDetail(
 			title: t.title,
 			duration: t.duration,
 			isActive: activeKeys.has(t.r2Key),
+			requestedBy: t.requestedBy,
 		}))
 		.sort((a, b) => Number(b.isActive) - Number(a.isActive));
 

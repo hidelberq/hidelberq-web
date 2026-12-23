@@ -215,7 +215,33 @@ const RANDOM_WORDS = ["random", "ランダム", "おまかせ", "お任せ"];
 
 /** 日記の 1 行が曲の指定行か (行頭の `#beat` / `#ビート` だけ。`#beats` などは対象外) */
 const DIRECTIVE_LINE = /^\s*#(?:beat|ビート)(?=$|[\s:：])[:：]?\s*(.*)$/i;
-const TITLE_PATTERN = /(?:タイトル|title)\s*[:：]\s*(.+)$/i;
+const TITLE_LABEL = /(?:タイトル|title)\s*[:：]\s*/i;
+// タイトルを括る記号 (開き → 閉じ)
+const TITLE_QUOTES: Record<string, string> = { "「": "」", "『": "』", '"': '"', "“": "”" };
+// タイトルの終わりを示す区切り
+const TITLE_SEPARATOR = /\s+[/／|｜]\s*|[/／|｜、，,]\s*/;
+
+/**
+ * 「タイトル:」から後ろを読み、タイトルと残り (曲調などの指定) に分ける。
+ * - 「」『』"" で括ればその中だけ: タイトル:「chatting organ」 シニカル funk trap
+ * - / | 、 , で区切ればその手前まで: タイトル: chatting organ / シニカル funk trap
+ * - どちらも無ければ行末まで (曲調は「タイトル:」より前に書く)
+ */
+function splitTitle(afterLabel: string): { title: string; rest: string } {
+	const text = afterLabel.trim();
+	const close = TITLE_QUOTES[text[0] ?? ""];
+	if (close) {
+		const end = text.indexOf(close, 1);
+		if (end > 0) {
+			return { title: text.slice(1, end).trim(), rest: text.slice(end + 1).trim() };
+		}
+	}
+	const sep = text.match(TITLE_SEPARATOR);
+	if (sep && sep.index !== undefined && sep.index > 0) {
+		return { title: text.slice(0, sep.index).trim(), rest: text.slice(sep.index + sep[0].length).trim() };
+	}
+	return { title: text, rest: "" };
+}
 const BPM_PATTERN = /(\d{2,3})\s*bpm/i;
 // 長さ: 「3分」「2分30秒」「200秒」「3:30」
 const DURATION_PATTERNS: Array<{ pattern: RegExp; toSeconds: (m: RegExpMatchArray) => number }> = [
@@ -281,10 +307,12 @@ export function parseDirectiveText(raw: string): BeatDirective {
 	let rest = raw.trim();
 
 	let title: string | null = null;
-	const titleMatch = rest.match(TITLE_PATTERN);
-	if (titleMatch) {
-		title = titleMatch[1].trim().replace(/^[「『"]|[」』"]$/g, "") || null;
-		rest = rest.slice(0, titleMatch.index).trim();
+	const titleMatch = rest.match(TITLE_LABEL);
+	if (titleMatch && titleMatch.index !== undefined) {
+		const before = rest.slice(0, titleMatch.index);
+		const split = splitTitle(rest.slice(titleMatch.index + titleMatch[0].length));
+		title = split.title || null;
+		rest = `${before} ${split.rest}`.trim();
 	}
 
 	let bpm: number | null = null;
@@ -436,6 +464,7 @@ export const DIRECTIVE_EXAMPLES = [
 	"#beat lofi 75bpm",
 	"#beat ジャズ ピアノ多めで夜っぽく",
 	"#beat 和風 タイトル:雨の帰り道",
+	"#beat タイトル:「chatting organ」 シニカル funk trap",
 	"#beat シネマティック 4分",
 	"#beat おまかせ タイトル:冬至",
 ];

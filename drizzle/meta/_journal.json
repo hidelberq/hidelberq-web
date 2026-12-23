@@ -211,6 +211,13 @@
       "when": 1772100000000,
       "tag": "0029_add_hiphop_track_takes",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1772200000000,
+      "tag": "0030_add_hiphop_take_requested_by",
+      "breakpoints": true
     }
   ]
 }

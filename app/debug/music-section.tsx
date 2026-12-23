@@ -27,6 +27,7 @@ type TakeEntry = {
 	duration: number | null;
 	r2Key: string;
 	sunoTaskId: string | null;
+	requestedBy: string | null;
 	createdAt: string | null;
 };
 
@@ -598,6 +599,7 @@ function TakeList({ takes, activeR2Key }: { takes: TakeEntry[]; activeR2Key: str
 							<div className="flex items-center justify-between gap-2">
 								<span className="text-gray-300 truncate">
 									#{take.id} {take.title ?? "(無題)"}
+									{take.requestedBy ? ` · @${take.requestedBy} のリクエスト` : ""}
 									{take.duration ? ` · ${Math.floor(take.duration / 60)}:${(take.duration % 60).toString().padStart(2, "0")}` : ""}
 								</span>
 								{isActive ? (

@@ -297,6 +297,7 @@ export const hiphopTrackTakes = sqliteTable("hiphop_track_takes", {
 	source: text("source").notNull(), // "diary" | "weather" | "manual"
 	sunoTaskId: text("suno_task_id"),
 	sunoAudioId: text("suno_audio_id"), // Suno の曲ごとの ID (1 タスクで複数曲できる)
+	requestedBy: text("requested_by"), // ほかのメンバーの日記の #beat から作った曲なら、その人の @名前 (@ なし)
 	createdAt: integer("created_at", { mode: "timestamp" }).default(
 		sql`(strftime('%s', 'now'))`,
 	),
