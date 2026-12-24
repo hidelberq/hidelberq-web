@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useAudioPlayer, type AudioTrack } from "../audio-player-context";
 import {
 	formatTrackDuration,
+	recordPagePath,
 	sharePagePath,
 	trackDownloadPath,
 	trackPagePath,
@@ -88,6 +89,23 @@ function DownloadLink({ track }: { track: PublicTrack }) {
 			</svg>
 			ダウンロード
 		</a>
+	);
+}
+
+function RecordLink({ track }: { track: PublicTrack }) {
+	return (
+		<Link
+			to={recordPagePath(track)}
+			prefetch="intent"
+			className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-purple-100/80 transition-colors hover:border-rose-400/40 hover:text-white"
+		>
+			<svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+				<rect x="9" y="2" width="6" height="12" rx="3" />
+				<path d="M19 10v1a7 7 0 0 1-14 0v-1" />
+				<line x1="12" y1="18" x2="12" y2="22" />
+			</svg>
+			この曲で歌を録る
+		</Link>
 	);
 }
 
@@ -242,6 +260,8 @@ export function TrackCard({
 			<div className="flex flex-wrap items-center gap-2 px-5 pb-4">
 				<ShareButton track={track} />
 				<DownloadLink track={track} />
+				{/* 一覧からは、曲のページの「この曲で歌を録る」を開いた状態で飛ぶ (詳細ページでは下にあるので出さない) */}
+				{linkToDetail && <RecordLink track={track} />}
 				{otherTakeCount > 0 && (
 					<Link
 						to={trackPagePath(track.date)}

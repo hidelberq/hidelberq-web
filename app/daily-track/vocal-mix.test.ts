@@ -110,8 +110,8 @@ describe("buildVocalMixFileName", () => {
 			"2026-12-23_視界良好_with-vocal.mp3",
 		);
 		expect(
-			buildVocalMixFileName("2026-12-23", "視界良好", "track", "mp3", { start: 30.4, end: 75 }),
-		).toBe("2026-12-23_視界良好_cut_0030-0115.mp3");
+			buildVocalMixFileName("2026-12-23", "視界良好", "mix", "mp3", { start: 30.4, end: 75 }),
+		).toBe("2026-12-23_視界良好_with-vocal_0030-0115.mp3");
 	});
 
 	it("曲名が無ければ daily-track", () => {

@@ -112,7 +112,7 @@ export function encodeWav(channels: Float32Array[], sampleRate: number): ArrayBu
 }
 
 export type ExportFormat = "mp3" | "wav";
-export type ExportKind = "mix" | "vocal" | "track";
+export type ExportKind = "mix" | "vocal";
 
 /** 書き出す範囲 (トラックの先頭からの秒) */
 export type ExportRange = { start: number; end: number };
@@ -146,7 +146,7 @@ function mmss(seconds: number): string {
 
 /**
  * 書き出すファイルの名前。
- * 「日付_曲名_with-vocal.mp3」(歌だけなら _vocal、歌なしで切り出しただけなら _cut)。
+ * 「日付_曲名_with-vocal.mp3」(歌だけなら _vocal)。
  * 範囲を切ったときは「_0030-0100」(0:30〜1:00) を付ける
  */
 export function buildVocalMixFileName(
@@ -157,7 +157,7 @@ export function buildVocalMixFileName(
 	range?: ExportRange | null,
 ): string {
 	const safeTitle = sanitizeTitleForFilename(title) || "daily-track";
-	const suffix = kind === "mix" ? "with-vocal" : kind === "vocal" ? "vocal" : "cut";
+	const suffix = kind === "mix" ? "with-vocal" : "vocal";
 	const rangePart = range ? `_${mmss(range.start)}-${mmss(range.end)}` : "";
 	return `${date}_${safeTitle}_${suffix}${rangePart}.${format}`;
 }

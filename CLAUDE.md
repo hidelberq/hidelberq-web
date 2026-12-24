@@ -205,7 +205,7 @@ export async function loader({ context }: Route.LoaderArgs) {
 
 Hiphop トラックの曲調は `app/hiphop/beat-styles.ts` の候補 (Hiphop のサブジャンル・BPM・楽器) からランダムに選ぶ。日記の行頭に `#beat トラップ 140bpm タイトル:〇〇` のように書くと曲調を指定でき、`#beat` 行は日記本文から外してプロンプトや公開ページに混ぜない (書き方は /debug の Hiphop タブに説明あり)。ほかのメンバーの日記に `#beat` 行があれば、その人のぶんも 1 人 1 日 1 曲 (全体で 3 人まで) 作り、`requested_by` 付きのテイクとして残す (その人の日記の本文は使わない)。
 
-曲の詳細ページ (`/daily-track/:date`・`/daily-track/:date/take/:takeId`) の「この曲で歌を録る・切り出す」(`app/daily-track/vocal-studio.tsx`) は、トラックを流しながらマイクで歌を録り、ブラウザの中で歌とトラックを重ね、波形 (`waveform-range.tsx`) で選んだ範囲を mp3 (`@breezystack/lamejs`、使うときだけ読み込む) か WAV で書き出す。マイクなしで切り出すだけもできる。音まわりは `vocal-engine.ts` (AudioContext・AudioWorklet `public/vocal-recorder-worklet.js`・OfflineAudioContext)、ブラウザに依存しない計算は `vocal-mix.ts` (テストあり)。録った歌はサーバーに送らない。
+曲の詳細ページ (`/daily-track/:date`・`/daily-track/:date/take/:takeId`) の「この曲で歌を録る」(`app/daily-track/vocal-studio.tsx`。一覧の各曲のボタンからは `?record=1` で開いた状態で来る) は、トラックを流しながらマイクで歌を録り、ブラウザの中で歌とトラックを重ね、波形 (`waveform-range.tsx`) で選んだ範囲を mp3 (`@breezystack/lamejs`、使うときだけ読み込む) か WAV で書き出す。音まわりは `vocal-engine.ts` (AudioContext・AudioWorklet `public/vocal-recorder-worklet.js`・OfflineAudioContext)、ブラウザに依存しない計算は `vocal-mix.ts` (テストあり)。録った歌はサーバーに送らない。
 
 Daily Hiphop Track の公開ページ (一覧・詳細・埋め込み・OGP) には日記の中身 (`diaryContent`) やプロンプトを出さない。loader で列を選んで読み出し、クライアントに送らない。
 

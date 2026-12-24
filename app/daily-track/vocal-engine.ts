@@ -5,7 +5,6 @@
  *   AudioWorklet が録った各断片のフレームがわかるので、サンプル単位で位置を揃えられる
  * - イヤホンに音が届く遅れ・マイクの遅れは、ブラウザが教えてくれる値を初期値にし、つまみで直せるようにする
  * - 書き出しは OfflineAudioContext で、聴いたときと同じつなぎ方 (音量・リバーブ) で作り、選んだ範囲だけを切り出す
- * - マイクを使わずに、トラックを切り出して書き出すだけもできる
  *
  * サーバーには何も送らない。録った歌はこのページを開いているあいだだけブラウザの中にある。
  */
@@ -81,18 +80,14 @@ function setAudioSessionType(type: "play-and-record" | "auto") {
 	}
 }
 
-/** マイクなしで切り出すだけならこれで足りる */
-export function isAudioEditingSupported(): boolean {
-	if (typeof window === "undefined") return false;
-	return typeof AudioContext !== "undefined" && typeof OfflineAudioContext !== "undefined";
-}
-
 export function isVocalRecordingSupported(): boolean {
+	if (typeof window === "undefined") return false;
 	return (
-		isAudioEditingSupported() &&
 		typeof navigator !== "undefined" &&
 		!!navigator.mediaDevices?.getUserMedia &&
-		typeof AudioWorkletNode !== "undefined"
+		typeof AudioContext !== "undefined" &&
+		typeof AudioWorkletNode !== "undefined" &&
+		typeof OfflineAudioContext !== "undefined"
 	);
 }
 
@@ -266,35 +261,32 @@ export class VocalSession {
 	}
 
 	/**
-	 * トラックを読み込む。useMic ならマイクの許可ももらう。ボタンを押したときに呼ぶ。
+	 * マイクの許可をもらい、トラックを読み込む。ボタンを押したときに呼ぶ。
 	 * iPhone の Safari では、マイクを使っている間は音を鳴らしてよいので、マイクの許可をもらってから AudioContext を作る。
-	 * マイクを使わないときは、ボタンを押した流れのうちに AudioContext を作る (あとからだと音が鳴らないため、この前に await を挟まない)。
 	 */
 	static async open(
 		trackUrl: string,
-		options: { earphones: boolean; useMic: boolean },
+		options: { earphones: boolean },
 	): Promise<VocalSession> {
 		let stream: MediaStream | null = null;
 		let ctx: AudioContext | null = null;
 
-		if (options.useMic) {
-			// iPhone の Safari (16.4 以降) は、録音しながら鳴らすことを先に伝えておくと、消音スイッチで音が消えない
-			setAudioSessionType("play-and-record");
-			// イヤホンで歌うなら、エコー除去・ノイズ除去・自動音量は切る (声がこもったり途切れたりしないように)。
-			// スピーカーで鳴らすならエコー除去を入れて、トラックが歌に混ざりにくくする
-			try {
-				stream = await navigator.mediaDevices.getUserMedia({
-					audio: {
-						echoCancellation: !options.earphones,
-						noiseSuppression: !options.earphones,
-						autoGainControl: false,
-						channelCount: 1,
-					},
-				});
-			} catch (e) {
-				setAudioSessionType("auto");
-				throw e;
-			}
+		// iPhone の Safari (16.4 以降) は、録音しながら鳴らすことを先に伝えておくと、消音スイッチで音が消えない
+		setAudioSessionType("play-and-record");
+		// イヤホンで歌うなら、エコー除去・ノイズ除去・自動音量は切る (声がこもったり途切れたりしないように)。
+		// スピーカーで鳴らすならエコー除去を入れて、トラックが歌に混ざりにくくする
+		try {
+			stream = await navigator.mediaDevices.getUserMedia({
+				audio: {
+					echoCancellation: !options.earphones,
+					noiseSuppression: !options.earphones,
+					autoGainControl: false,
+					channelCount: 1,
+				},
+			});
+		} catch (e) {
+			setAudioSessionType("auto");
+			throw e;
 		}
 
 		try {
@@ -362,7 +354,7 @@ export class VocalSession {
 		} catch (e) {
 			if (stream) for (const t of stream.getTracks()) t.stop();
 			await ctx?.close().catch(() => {});
-			if (options.useMic) setAudioSessionType("auto");
+			setAudioSessionType("auto");
 			throw e;
 		}
 	}
@@ -532,7 +524,7 @@ export class VocalSession {
 	}
 
 	/**
-	 * 書き出す波形を作る。kind が "vocal" なら歌だけ、"track" ならトラックだけ (切り出し)。
+	 * 書き出す波形を作る。kind が "vocal" なら歌だけ。
 	 * range の範囲だけを作り、fadeOutSeconds で終わりをフェードアウトする
 	 */
 	async render(
@@ -543,7 +535,7 @@ export class VocalSession {
 	): Promise<{ channels: Float32Array[]; sampleRate: number }> {
 		const sampleRate = this.ctx.sampleRate;
 		const range = clampRange(rangeInput, this.track.duration);
-		const vocal = kind === "track" ? null : this.vocal;
+		const vocal = this.vocal;
 		const includeTrack = kind !== "vocal";
 		const length = Math.max(1, Math.ceil((range.end - range.start) * sampleRate));
 		const offline = new OfflineAudioContext(2, length, sampleRate);

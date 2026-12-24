@@ -4,7 +4,6 @@ import { trackAudioPath } from "./links";
 import { playbackTakeId, type PublicTrack } from "./track-card";
 import {
 	encodeAudio,
-	isAudioEditingSupported,
 	isVocalRecordingSupported,
 	VocalSession,
 	type MixSettings,
@@ -149,17 +148,25 @@ function SecondsInput({
 /**
  * 曲の詳細ページの「この曲で歌を録る」。
  * トラックを流しながらマイクで歌を録り、歌とトラックを重ねて聴いて、選んだ範囲を mp3 / WAV で書き出す。
- * マイクを使わずに、トラックを切り出して書き出すだけもできる。
+ * 一覧の「この曲で歌を録る」から来たとき (?record=1) は開いた状態で始める。
  * 録った歌はブラウザの中だけで扱い、サーバーには送らない。
  */
-export function VocalStudio({ date, tracks }: { date: string; tracks: PublicTrack[] }) {
+export function VocalStudio({
+	date,
+	tracks,
+	autoOpen = false,
+}: {
+	date: string;
+	tracks: PublicTrack[];
+	/** 開いた状態で始め、ここまでスクロールする */
+	autoOpen?: boolean;
+}) {
 	const player = useAudioPlayer();
-	const [phase, setPhase] = useState<Phase>("closed");
+	const [phase, setPhase] = useState<Phase>(autoOpen ? "idle" : "closed");
 	const [error, setError] = useState<string | null>(null);
 	const [trackIndex, setTrackIndex] = useState(0);
 	const [earphones, setEarphones] = useState(true);
 	const [monitor, setMonitor] = useState(false);
-	const [hasMic, setHasMic] = useState(false);
 	const [hasVocal, setHasVocal] = useState(false);
 	const [settings, setSettings] = useState<MixSettings>(DEFAULT_SETTINGS);
 	const [estimatedLatency, setEstimatedLatency] = useState(0);
@@ -172,11 +179,11 @@ export function VocalStudio({ date, tracks }: { date: string; tracks: PublicTrac
 	const [fadeOut, setFadeOut] = useState(false);
 	const [exporting, setExporting] = useState<{ kind: ExportKind; progress: number } | null>(null);
 	const [exported, setExported] = useState<ExportedFile[]>([]);
-	const [recordSupported, setRecordSupported] = useState(true);
-	const [editSupported, setEditSupported] = useState(true);
+	const [supported, setSupported] = useState(true);
 	const [waveVersion, setWaveVersion] = useState(0);
 
 	const sessionRef = useRef<VocalSession | null>(null);
+	const rootRef = useRef<HTMLDivElement>(null);
 	const settingsRef = useRef(settings);
 	settingsRef.current = settings;
 	const rangeRef = useRef(range);
@@ -185,9 +192,13 @@ export function VocalStudio({ date, tracks }: { date: string; tracks: PublicTrac
 	const track = tracks[trackIndex] ?? tracks[0];
 
 	useEffect(() => {
-		setRecordSupported(isVocalRecordingSupported());
-		setEditSupported(isAudioEditingSupported());
+		setSupported(isVocalRecordingSupported());
 	}, []);
+
+	// 一覧のボタンから来たときは、録音のところまでスクロールする
+	useEffect(() => {
+		if (autoOpen) rootRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+	}, [autoOpen]);
 
 	const clearExports = useCallback(() => {
 		setExported((prev) => {
@@ -255,20 +266,18 @@ export function VocalStudio({ date, tracks }: { date: string; tracks: PublicTrac
 	}, []);
 
 	const handleOpen = useCallback(
-		async (useMic: boolean) => {
+		async () => {
 			if (!track) return;
 			setError(null);
 			setPhase("opening");
 			// ページ下のプレーヤーで曲が流れていたら止める (二重に鳴らないように)
 			if (player.isPlaying) player.toggle();
-			// 前のセッションは待たずに片付ける (マイクを使わないときは、この押した流れのうちに音の準備を始めたいので)
-			void closeSession();
 			try {
+				await closeSession();
 				const url = trackAudioPath(track.date, track.type, playbackTakeId(track));
-				const session = await VocalSession.open(url, { earphones, useMic });
+				const session = await VocalSession.open(url, { earphones });
 				session.setMonitor(monitor);
 				sessionRef.current = session;
-				setHasMic(session.hasMic);
 				setHasVocal(false);
 				setDuration(session.track.duration);
 				setRange({ start: 0, end: session.track.duration });
@@ -276,7 +285,7 @@ export function VocalStudio({ date, tracks }: { date: string; tracks: PublicTrac
 				setEstimatedLatency(latency);
 				setSettings((prev) => ({ ...prev, latencyMs: latency }));
 				setWaveVersion((v) => v + 1);
-				setPhase(useMic ? "ready" : "editing");
+				setPhase("ready");
 			} catch (e) {
 				const name = e instanceof DOMException ? e.name : "";
 				if (name === "NotAllowedError" || name === "SecurityError") {
@@ -442,7 +451,7 @@ export function VocalStudio({ date, tracks }: { date: string; tracks: PublicTrac
 				className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/5 px-5 py-4 text-sm font-semibold text-purple-100 transition-colors hover:border-fuchsia-400/40 hover:text-white"
 			>
 				<MicIcon />
-				この曲で歌を録る・切り出す
+				この曲で歌を録る
 			</button>
 		);
 	}
@@ -458,15 +467,14 @@ export function VocalStudio({ date, tracks }: { date: string; tracks: PublicTrac
 		estimatedLatency > 0
 			? `ブラウザの見立ては ${estimatedLatency}ms。Bluetooth イヤホンなら 150〜300ms ほど足すと合いやすいです。`
 			: "Bluetooth イヤホンなら 150〜300ms ほどにすると合いやすいです。";
-	const showRecorder = hasMic && (phase === "ready" || phase === "recording" || phase === "processing" || phase === "editing");
 	const rangeSeconds = range.end - range.start;
 
 	return (
-		<div className="rounded-2xl border border-white/10 bg-white/5 p-5 backdrop-blur-sm">
+		<div ref={rootRef} className="scroll-mt-24 rounded-2xl border border-white/10 bg-white/5 p-5 backdrop-blur-sm">
 			<div className="mb-4 flex items-center justify-between gap-3">
 				<h2 className="flex items-center gap-2 text-base font-bold text-white">
 					<MicIcon />
-					{hasMic || phase === "idle" || phase === "opening" ? "この曲で歌を録る" : "この曲を切り出す"}
+					この曲で歌を録る
 				</h2>
 				<button
 					type="button"
@@ -478,9 +486,9 @@ export function VocalStudio({ date, tracks }: { date: string; tracks: PublicTrac
 				</button>
 			</div>
 
-			{!editSupported && (
+			{!supported && (
 				<p className="mb-4 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
-					このブラウザでは使えません。iPhone なら Safari、パソコンなら Chrome か Safari の新しいものでお試しください。
+					このブラウザでは録音できません。iPhone なら Safari、パソコンなら Chrome か Safari の新しいものでお試しください。
 				</p>
 			)}
 
@@ -529,19 +537,11 @@ export function VocalStudio({ date, tracks }: { date: string; tracks: PublicTrac
 					</label>
 					<button
 						type="button"
-						onClick={() => void handleOpen(true)}
-						disabled={busy || !recordSupported}
+						onClick={() => void handleOpen()}
+						disabled={busy || !supported}
 						className="w-full rounded-full bg-gradient-to-r from-fuchsia-500 to-cyan-500 px-5 py-3 text-sm font-bold text-white disabled:opacity-50"
 					>
 						{phase === "opening" ? "準備しています…" : "マイクを使って準備する"}
-					</button>
-					<button
-						type="button"
-						onClick={() => void handleOpen(false)}
-						disabled={busy || !editSupported}
-						className="w-full rounded-full border border-white/15 bg-white/5 px-5 py-2.5 text-xs text-purple-100/90 disabled:opacity-50"
-					>
-						録らずに、曲を切り出して書き出すだけ
 					</button>
 				</div>
 			)}
@@ -549,7 +549,6 @@ export function VocalStudio({ date, tracks }: { date: string; tracks: PublicTrac
 			{(phase === "ready" || phase === "recording" || phase === "processing" || phase === "editing") && (
 				<div className="space-y-5">
 					{/* 録音 */}
-					{showRecorder && (
 						<div className="space-y-3">
 							<div className="flex items-center gap-3">
 								{phase === "recording" ? (
@@ -614,11 +613,10 @@ export function VocalStudio({ date, tracks }: { date: string; tracks: PublicTrac
 								</p>
 							)}
 						</div>
-					)}
 
 					{/* 波形で範囲を決める・重ねて聴く・調整・書き出し */}
-					{phase === "editing" && wave && (
-						<div className={`space-y-4 ${showRecorder ? "border-t border-white/10 pt-4" : ""}`}>
+					{phase === "editing" && hasVocal && wave && (
+						<div className="space-y-4 border-t border-white/10 pt-4">
 							<div className="space-y-2">
 								<p className="text-xs text-purple-100/80">
 									書き出す範囲: 波形の左右のつまみをドラッグして決めます
@@ -761,7 +759,7 @@ export function VocalStudio({ date, tracks }: { date: string; tracks: PublicTrac
 									終わりを {FADE_OUT_SECONDS} 秒でフェードアウトする
 								</label>
 								<div className="flex flex-wrap gap-2">
-									{(hasVocal ? (["mix", "vocal"] as const) : (["track"] as const)).map((kind) => (
+									{(["mix", "vocal"] as const).map((kind) => (
 										<button
 											key={kind}
 											type="button"
@@ -777,9 +775,7 @@ export function VocalStudio({ date, tracks }: { date: string; tracks: PublicTrac
 												? `書き出しています… ${Math.round(exporting.progress * 100)}%`
 												: kind === "mix"
 													? "1 曲にして書き出す"
-													: kind === "vocal"
-														? "歌だけ書き出す"
-														: "切り出して書き出す"}
+													: "歌だけ書き出す"}
 										</button>
 									))}
 								</div>
@@ -812,7 +808,7 @@ export function VocalStudio({ date, tracks }: { date: string; tracks: PublicTrac
 								))}
 								<p className="text-[11px] text-purple-300/50">
 									mp3 は 3 分で 4MB ほど、WAV は 30MB ほどです。mp3 は書き出しに 10 秒ほどかかることがあります。
-									{hasMic && " 録った歌はページを閉じると消えます。"}
+									録った歌はページを閉じると消えます。
 								</p>
 							</div>
 						</div>
