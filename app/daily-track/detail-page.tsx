@@ -1,6 +1,7 @@
-import { Link, type MetaDescriptor } from "react-router";
+import { Link, useSearchParams, type MetaDescriptor } from "react-router";
 import { useAudioPlayer } from "../audio-player-context";
 import { TrackCard } from "./track-card";
+import { VocalStudio } from "./vocal-studio";
 import {
 	buildShareDescription,
 	formatTrackDuration,
@@ -68,6 +69,9 @@ export function buildDetailMeta(d: TrackDetailData | undefined): MetaDescriptor[
 export function TrackDetailPage({ data }: { data: TrackDetailData }) {
 	const { date, tracks, otherTakes, hasHeroImage, newer, older, isTakePage } = data;
 	const { tracks: playerTracks } = useAudioPlayer();
+	// 一覧の「この曲で歌を録る」から来たとき (?record=1)
+	const [searchParams] = useSearchParams();
+	const openRecorder = searchParams.get("record") === "1";
 
 	return (
 		<div className="min-h-dvh bg-gradient-to-br from-violet-950 via-fuchsia-950 to-indigo-950">
@@ -101,6 +105,15 @@ export function TrackDetailPage({ data }: { data: TrackDetailData }) {
 								large
 							/>
 						))}
+					</div>
+					{/* トラックを流しながら歌を録って、ブラウザの中で 1 曲にする */}
+					<div className="mt-4">
+						<VocalStudio
+							key={date + (tracks[0]?.takeId ?? "")}
+							date={date}
+							tracks={tracks}
+							autoOpen={openRecorder}
+						/>
 					</div>
 				</section>
 

@@ -16,6 +16,7 @@
 		"typegen": "wrangler types"
 	},
 	"dependencies": {
+		"@breezystack/lamejs": "1.2.7",
 		"@google/genai": "^1.38.0",
 		"@google/generative-ai": "^0.24.1",
 		"@tailwindcss/typography": "^0.5.19",

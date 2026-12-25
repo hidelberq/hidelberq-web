@@ -30,6 +30,11 @@ export function sharePagePath(track: { date: string; takeId?: number | null }): 
 	return track.takeId ? takePagePath(track.date, track.takeId) : trackPagePath(track.date);
 }
 
+/** 曲のページで「この曲で歌を録る」を開いた状態にする URL (一覧のボタンから) */
+export function recordPagePath(track: { date: string; takeId?: number | null }): string {
+	return `${sharePagePath(track)}?record=1`;
+}
+
 function withQuery(path: string, query: Record<string, string | number | null | undefined>): string {
 	const params = Object.entries(query)
 		.filter(([, v]) => v !== null && v !== undefined && v !== "")

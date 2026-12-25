@@ -6,6 +6,7 @@ import {
 	formatTrackDuration,
 	isValidTrackDate,
 	parseTakeId,
+	recordPagePath,
 	sharePagePath,
 	summarizeStyle,
 	takePagePath,
@@ -106,5 +107,12 @@ describe("escapeHtml", () => {
 		expect(escapeHtml(`<script>"x"&'y'</script>`)).toBe(
 			"&lt;script&gt;&quot;x&quot;&amp;&#39;y&#39;&lt;/script&gt;",
 		);
+	});
+});
+
+describe("recordPagePath", () => {
+	test("曲のページ (テイクがわかればテイクのページ) に ?record=1 を付ける", () => {
+		expect(recordPagePath({ date: "2026-12-23", takeId: 12 })).toBe("/daily-track/2026-12-23/take/12?record=1");
+		expect(recordPagePath({ date: "2026-12-23", takeId: null })).toBe("/daily-track/2026-12-23?record=1");
 	});
 });
