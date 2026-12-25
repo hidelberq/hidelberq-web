@@ -39,7 +39,7 @@ const DEFAULT_SETTINGS: MixSettings = {
 	trackGain: 0.8,
 	vocalGain: 1,
 	reverb: 0.25,
-	// iPhone + イヤホンで試して合った値 (歌がビートより遅れて録れるぶん、前に戻す)
+	// 実機で試して決めた値 (歌がビートより遅れて録れるぶん、前に戻す)
 	latencyMs: DEFAULT_LATENCY_MS,
 };
 
