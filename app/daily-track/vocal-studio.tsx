@@ -32,11 +32,15 @@ type ExportedFile = {
 	sizeMb: number;
 };
 
+/** 歌のずれ補正の初期値 (ms) */
+const DEFAULT_LATENCY_MS = 270;
+
 const DEFAULT_SETTINGS: MixSettings = {
 	trackGain: 0.8,
 	vocalGain: 1,
 	reverb: 0.25,
-	latencyMs: 0,
+	// iPhone + イヤホンで試して合った値 (歌がビートより遅れて録れるぶん、前に戻す)
+	latencyMs: DEFAULT_LATENCY_MS,
 };
 
 /** 波形の本数 (画面の幅に合わせて伸び縮みする) */
@@ -169,7 +173,6 @@ export function VocalStudio({
 	const [monitor, setMonitor] = useState(false);
 	const [hasVocal, setHasVocal] = useState(false);
 	const [settings, setSettings] = useState<MixSettings>(DEFAULT_SETTINGS);
-	const [estimatedLatency, setEstimatedLatency] = useState(0);
 	const [position, setPosition] = useState(0);
 	const [duration, setDuration] = useState(0);
 	const [previewing, setPreviewing] = useState(false);
@@ -281,9 +284,6 @@ export function VocalStudio({
 				setHasVocal(false);
 				setDuration(session.track.duration);
 				setRange({ start: 0, end: session.track.duration });
-				const latency = clampLatencyMs(session.estimatedLatencyMs);
-				setEstimatedLatency(latency);
-				setSettings((prev) => ({ ...prev, latencyMs: latency }));
 				setWaveVersion((v) => v + 1);
 				setPhase("ready");
 			} catch (e) {
@@ -463,10 +463,6 @@ export function VocalStudio({
 		navigator.canShare({ files: [exported[0].file] });
 
 	const busy = phase === "opening" || phase === "processing" || exporting !== null;
-	const latencyHint =
-		estimatedLatency > 0
-			? `ブラウザの見立ては ${estimatedLatency}ms。Bluetooth イヤホンなら 150〜300ms ほど足すと合いやすいです。`
-			: "Bluetooth イヤホンなら 150〜300ms ほどにすると合いやすいです。";
 	const rangeSeconds = range.end - range.start;
 
 	return (
@@ -691,7 +687,7 @@ export function VocalStudio({
 									step={5}
 									display={`${settings.latencyMs}ms`}
 									onChange={(v) => updateSettings({ latencyMs: clampLatencyMs(v) })}
-									hint={`歌がビートより遅れて聞こえたら右へ。${latencyHint}`}
+									hint={`歌がビートより遅れて聞こえたら右へ、早く聞こえたら左へ。初期値は ${DEFAULT_LATENCY_MS}ms です。`}
 								/>
 							)}
 							<Slider

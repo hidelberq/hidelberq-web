@@ -3,7 +3,7 @@
  *
  * - トラックと歌は同じ AudioContext の時計で扱う。トラックを鳴らし始めるフレームと、
  *   AudioWorklet が録った各断片のフレームがわかるので、サンプル単位で位置を揃えられる
- * - イヤホンに音が届く遅れ・マイクの遅れは、ブラウザが教えてくれる値を初期値にし、つまみで直せるようにする
+ * - イヤホンに音が届く遅れ・マイクの遅れのぶん歌は後ろにずれて録れるので、つまみ (ずれ補正) で前に戻せるようにする
  * - 書き出しは OfflineAudioContext で、聴いたときと同じつなぎ方 (音量・リバーブ) で作り、選んだ範囲だけを切り出す
  *
  * サーバーには何も送らない。録った歌はこのページを開いているあいだだけブラウザの中にある。
@@ -216,8 +216,6 @@ export class VocalSession {
 	readonly track: AudioBuffer;
 	private readonly mic: MicParts | null;
 	private readonly impulse: AudioBuffer;
-	/** ブラウザが教えてくれる遅れ (ms)。つまみの初期値 */
-	readonly estimatedLatencyMs: number;
 
 	private chunks: RecordedChunk[] = [];
 	private recordingTrackSource: AudioBufferSourceNode | null = null;
@@ -237,13 +235,11 @@ export class VocalSession {
 		track: AudioBuffer;
 		mic: MicParts | null;
 		impulse: AudioBuffer;
-		estimatedLatencyMs: number;
 	}) {
 		this.ctx = args.ctx;
 		this.track = args.track;
 		this.mic = args.mic;
 		this.impulse = args.impulse;
-		this.estimatedLatencyMs = args.estimatedLatencyMs;
 
 		if (this.mic) {
 			this.mic.recorder.port.onmessage = (event: MessageEvent) => {
@@ -305,7 +301,6 @@ export class VocalSession {
 			]);
 
 			let mic: MicParts | null = null;
-			let inputLatency: number | undefined;
 			if (stream) {
 				const source = audioCtx.createMediaStreamSource(stream);
 				const recorder = new AudioWorkletNode(audioCtx, "vocal-recorder", {
@@ -326,11 +321,6 @@ export class VocalSession {
 				source.connect(monitorGain);
 				monitorGain.connect(audioCtx.destination);
 				mic = { stream, source, recorder, monitorGain };
-
-				// latency は Chrome などが返す (型定義には無いので読み替える)
-				inputLatency = (
-					stream.getAudioTracks()[0]?.getSettings() as (MediaTrackSettings & { latency?: number }) | undefined
-				)?.latency;
 			}
 
 			const [left, right] = makeReverbImpulse(audioCtx.sampleRate);
@@ -338,18 +328,11 @@ export class VocalSession {
 			impulse.getChannelData(0).set(left);
 			impulse.getChannelData(1).set(right);
 
-			const outputLatency = (audioCtx as AudioContext & { outputLatency?: number }).outputLatency;
-			const estimatedSeconds =
-				(audioCtx.baseLatency || 0) +
-				(typeof outputLatency === "number" ? outputLatency : 0) +
-				(typeof inputLatency === "number" ? inputLatency : 0);
-
 			return new VocalSession({
 				ctx: audioCtx,
 				track,
 				mic,
 				impulse,
-				estimatedLatencyMs: Math.round(estimatedSeconds * 1000),
 			});
 		} catch (e) {
 			if (stream) for (const t of stream.getTracks()) t.stop();
